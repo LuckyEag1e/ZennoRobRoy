@@ -59,15 +59,16 @@ class HelpCog(commands.Cog):
              "knocked out straight away, and `random` draws at random. "
              "`/registration add` signs up "
              "a member for them (by name only, unless they've agreed to link their data), or an "
-             "entrant with no Discord account, and `/registration remove` withdraws anyone.\n"
-             "Or build it from a bracket CSV:\n"
+             "entrant with no Discord account, and `/registration remove` withdraws anyone."),
+            ("Or build it from a CSV",
              "`/tournament create name:<name> csv_file:<file>`\n"
              "The CSV needs a `team_a,team_b` header and one row per round-1 matchup in "
              "bracket order (the row count must be a power of 2: 2, 4, 8, 16...). "
-             "Leave one side blank to give that entrant a bye. A CSV tournament skips step 2.\n"
-             "To have the bot call matches into voice rooms, first pick the category holding "
-             "the rooms with `/admin matchrooms`, then add `match_slots:<n>` (up to the number "
-             "of rooms) when you create the tournament, or set it later with `/admin matchslots`."),
+             "Leave one side blank to give that entrant a bye. A CSV tournament skips step 2."),
+            ("Calling matches into voice rooms",
+             "First pick the category holding the rooms with `/admin matchrooms`, then add "
+             "`match_slots:<n>` (up to the number of rooms) when you create the tournament, or set "
+             "it later with `/admin matchslots`."),
             ("2. Close sign-ups",
              "`/registration close name:<name>`\n"
              "This happens automatically once `closes_in_hours` passes. Entrants are seeded by "

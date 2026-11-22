@@ -482,6 +482,7 @@ class TournamentRun:
 
     async def play(self) -> None:
         org, style = self.organizer.user, self.organizer.style
+        await self.sim.run(org, "help organizers")  # reading up before starting
         if self.rng.random() < style.wrong_order:
             await self.sim.run(org, "tournament open", name=self.name)  # before the tournament exists
         if self.scenario.entry == "csv":
