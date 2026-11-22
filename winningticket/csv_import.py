@@ -7,7 +7,7 @@ import io
 import sqlite3
 
 import db
-from bracket import BracketError, check_matchup_count
+from bracket import BracketError, check_matchup_count, generate_tree
 from tournament_builder import build_matches
 
 
@@ -100,7 +100,7 @@ def import_tournament(conn: sqlite3.Connection, guild_id: int, name: str,
         team_pairs.append((team_a_id, team_b_id))
 
     try:
-        build_matches(conn, tournament_id, team_pairs)
+        build_matches(conn, tournament_id, generate_tree(team_pairs))
     except BracketError as e:
         db.delete_tournament(conn, tournament_id)
         raise CsvValidationError(str(e))

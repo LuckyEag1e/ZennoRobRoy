@@ -140,9 +140,9 @@ def _render_match(
 
     def render_side(side: str, team_id: Optional[int]) -> Rendered:
         feeder = feeders_by_target.get(match.id, {}).get(side)
-        if feeder is None or is_bye(feeder):
+        if feeder is None or is_bye(feeder.match):
             return _render_team(team_id, match, teams_by_id, marks)
-        return _render_match(feeder, matches_by_id, feeders_by_target, teams_by_id, slots, winner_of, marker_fn, inline)
+        return _render_match(feeder.match, matches_by_id, feeders_by_target, teams_by_id, slots, winner_of, marker_fn, inline)
 
     winner = winner_of(match.id)
     if winner is None:

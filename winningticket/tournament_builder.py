@@ -8,12 +8,13 @@ import sqlite3
 from typing import Optional
 
 import db
+import formats
 import lobbies
 import lobby_db
-from bracket import BracketError, generate_tree
+from bracket import BracketError, MatchSpec
 from contribution import contributions, entrant_contributions
 from ratings import compute_ratings
-from seeding import rating_order, seeded_pairs
+from seeding import rating_order
 
 
 # How far ahead a sign-up deadline can be set, in hours.
@@ -25,21 +26,11 @@ class RegistrationClosedError(Exception):
     """Raised when closing a tournament that has already left registration."""
 
 
-def build_matches(conn: sqlite3.Connection, tournament_id: int,
-                  team_pairs: list[tuple[Optional[int], Optional[int]]]) -> None:
-    """Add the full single-elimination tree for round-1 pairs of existing team ids. Raises
-    BracketError, before adding anything, if the pairs can't form a bracket. It doesn't
-    commit, so the caller can save the tree together with whatever goes with it."""
-    specs = generate_tree(team_pairs)
-
-    match_ids_by_round_slot: dict[tuple[int, int], int] = {}
-    for spec in specs:
-        if spec.round == 1:
-            team_a_id, team_b_id = team_pairs[spec.slot_index]
-        else:
-            team_a_id, team_b_id = None, None
-        match_id = db.insert_match_spec(conn, tournament_id, spec, team_a_id, team_b_id)
-        match_ids_by_round_slot[(spec.round, spec.slot_index)] = match_id
+def build_matches(conn: sqlite3.Connection, tournament_id: int, specs: list[MatchSpec]) -> None:
+    """Add a format's matches, whose stored teams are existing team ids. It doesn't commit,
+    so the caller can save them together with whatever goes with them."""
+    match_ids_by_round_slot = {(spec.round, spec.slot_index): db.insert_match_spec(conn, tournament_id, spec)
+                               for spec in specs}
     db.link_feeders(conn, tournament_id, specs, match_ids_by_round_slot)
 
 
@@ -57,6 +48,7 @@ def close_registration(conn: sqlite3.Connection, tournament_id: int, rng: random
     if tournament is None:
         raise RegistrationClosedError(f"Tournament {tournament_id} no longer exists.")
     seeding_mode = seeding_mode or tournament["seeding_mode"]
+    fmt = formats.get(tournament["format"])
     # Replayed before the close starts writing, so the database isn't locked meanwhile.
     ratings = None if seeding_mode == "random" else compute_ratings(db.load_match_history(conn, tournament["guild_id"]))
     with conn:
@@ -69,7 +61,7 @@ def close_registration(conn: sqlite3.Connection, tournament_id: int, rng: random
         else:
             order = rating_order(members_by_team, ratings, rng)
             db.set_team_seeds(conn, order)
-        build_matches(conn, tournament_id, seeded_pairs(order, slide=seeding_mode == "slide"))
+        build_matches(conn, tournament_id, fmt.draw(order, slide=seeding_mode == "slide"))
     return len(order)
 
 

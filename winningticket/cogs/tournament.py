@@ -320,7 +320,7 @@ class TournamentCog(commands.Cog):
                     "\n".join([f"🏁 **{name}** is over! How each lobby went:"]
                               + lobby_flow.lobby_summary_lines(conn, tournament)))
                 db.set_tournament_status(conn, tournament["id"], "concluded")
-            elif not db.final_decided(conn, tournament["id"]):
+            elif not db.is_complete(conn, tournament["id"]):
                 await interaction.response.send_message(
                     f"**{name}**'s final has no result yet, so it can't be concluded. "
                     f"Record it with `/match result` first.",

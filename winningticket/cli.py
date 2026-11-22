@@ -351,7 +351,7 @@ class WinningTicketCLI(cmd.Cmd):
             db.set_tournament_status(self.conn, tournament["id"], "concluded")
             print(f"\n'{name}' concluded. Its results count toward balancing future 5v5 teams, and 'history' lists it.")
             return
-        if not db.final_decided(self.conn, tournament["id"]):
+        if not db.is_complete(self.conn, tournament["id"]):
             print(f"'{name}' has no result for its final yet, so it can't be concluded.")
             return
         result, teams_by_id, scores = db.load_final_results(self.conn, tournament["id"])
@@ -735,7 +735,8 @@ class WinningTicketCLI(cmd.Cmd):
             return
         matches_by_id, feeders, teams_by_id = db.load_bracket(self.conn, tournament["id"])
         results_by_match = db.get_outcomes(self.conn, tournament["id"]).played
-        score = compute_leaderboard(matches_by_id, results_by_match, {self.user_id: picks})[0]
+        points = db.tournament_format(self.conn, tournament["id"]).points
+        score = compute_leaderboard(matches_by_id, results_by_match, {self.user_id: picks}, points)[0]
 
         slots = resolve_all_slots(matches_by_id, picks.get, feeders)
         print(render_tree(

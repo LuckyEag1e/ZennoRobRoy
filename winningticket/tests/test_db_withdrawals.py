@@ -69,7 +69,7 @@ def test_a_skipped_final_completes_the_tournament_with_no_champion(tournament):
     db.record_result(conn, tid, semi_2, team["C"], 1)
     db.skip_match(conn, tid, final, (team["A"], team["C"]), 1)
     assert _status(conn, tid) == "completed"
-    assert db.final_decided(conn, tid)
+    assert db.is_complete(conn, tid)
     result, _, _ = db.load_final_results(conn, tid)
     assert result.champion is None
 

@@ -110,7 +110,7 @@ def advance_text(match: Match, winner: int, matches_by_id: dict[int, Match], fee
                        else f" after walkovers in Rounds {', '.join(walked_over[:-1])} and {walked_over[-1]}")
     if current.feeds_into_match_id is None:
         return f"🏆 {name} is the champion of {tournament_name}{by_walkover}!"
-    opponent = next_opponent(current, feeders_by_target, outcomes.winners.get)
+    opponent = next_opponent(current, matches_by_id, feeders_by_target, outcomes.winners.get)
     next_round = matches_by_id[current.feeds_into_match_id].played_round
     return f"{name} advances to Round {next_round}{by_walkover} to face {team_label(teams_by_id, opponent)}."
 
