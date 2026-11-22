@@ -292,9 +292,11 @@ class TournamentRun:
         matches_by_id, feeders, teams_by_id, results = self._bracket()
         label_to_team = {team_label(teams_by_id, team)[:80]: team for team in teams_by_id}
         shown = (label_to_team[buttons[0]], label_to_team[buttons[1]])
-        match = next(m for m in matches_by_id.values()
-                     if set(resolve_slot(m, matches_by_id, results.get, feeders)) == set(shown))
-        if set(self._real_matchup(match.id, matches_by_id, feeders)) != set(shown):
+        # An organizer can change an earlier result while the menu is open, so the matchup
+        # it shows may no longer be in the bracket.
+        match = next((m for m in matches_by_id.values()
+                      if set(resolve_slot(m, matches_by_id, results.get, feeders)) == set(shown)), None)
+        if match is None or set(self._real_matchup(match.id, matches_by_id, feeders)) != set(shown):
             return
         winner = self._real_winner(match.id, matches_by_id, feeders)
         own = next(team for team in shown if self._is_players_team(player, team))
