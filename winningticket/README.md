@@ -204,8 +204,15 @@ against the results it played.
 python -m sim --list                         # the scenarios
 python -m sim                                # every scenario, 5 seeds each
 python -m sim --scenario chaos --seed 3 --transcript   # replay one run step by step
+python -m sim --scenario large --seed 7 --live         # print each step as it happens
 python -m sim --coverage                     # which commands ran at which stage
 ```
+
+`--live` is for a run that hangs or takes too long: it prints each step's first line
+when the step starts, so the last lines show where it stopped. Whatever the flags, a
+run still going after 2 minutes (`--stall-after`) prints where every thread is, and
+again every 2 minutes after that. A run that stops making progress ends with a problem
+listing where the bracket differs from the games really played.
 
 Scenarios can be `crowded` (players act at once, so their clicks and forms
 interleave), `simultaneous` (the bot also handles their interactions at the same

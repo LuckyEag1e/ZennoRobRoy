@@ -11,7 +11,7 @@ import re
 import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Optional
+from typing import Optional, TextIO
 
 import discord
 
@@ -506,12 +506,11 @@ class TournamentRun:
             await self.sim.run(org, "admin matchslots", tournament=self.name, match_slots=1)
             await self.let_time_pass()
             await self.sim.run(org, "admin matchslots", tournament=self.name, match_slots=MATCH_ROOMS)
-        await self._play_matches()
         # A last look over every result before concluding. Fixing an early one can drop the
         # final's result, and then there are games left to record.
-        await self._review_results(self.organizer)
         while self.status() == "in_progress":
-            await self._play_matches()
+            if not await self._play_matches():
+                return  # stuck: the problem says why, and nothing more can happen
             await self._review_results(self.organizer)
         await self._housekeeping()
         await self.sim.run(org, "tournament conclude", name=self.name)
@@ -649,7 +648,9 @@ class TournamentRun:
         if self.status() == "registration":
             await self.sim.run(org, "registration close", name=self.name)
 
-    async def _play_matches(self) -> None:
+    async def _play_matches(self) -> bool:
+        """Play until the tournament is no longer in progress. False if it got stuck, which
+        is reported as a problem."""
         organizers = [self.organizer] + ([self.co_organizer] if self.co_organizer else [])
         idle_rounds = 0
         while self.status() == "in_progress":
@@ -670,11 +671,42 @@ class TournamentRun:
             await self.let_time_pass()
             idle_rounds = 0 if self._decided_count() > decided_before else idle_rounds + 1
             if idle_rounds > 2 * ORGANIZER_PATIENCE and self.status() == "in_progress":
-                self.sim._problem("nothing has been decided for many rounds, so the tournament can't finish")
-                return
+                self.sim._problem("nothing has been decided for many rounds, so the tournament can't finish"
+                                  + self._stuck_details())
+                return False
             if not self.scenario.self_reported and not found_a_match and self.status() == "in_progress":
-                self.sim._problem("no organizer could record any result, so the tournament can't finish")
-                return
+                self.sim._problem("no organizer could record any result, so the tournament can't finish"
+                                  + self._stuck_details())
+                return False
+        return True
+
+    def _stuck_details(self) -> str:
+        """Where the bracket and what was really played part ways, for a stuck tournament's
+        problem report: decided matches whose winner isn't the real one, and undecided
+        matches whose matchup isn't the one really played."""
+        matches_by_id, feeders, teams_by_id, results = self._bracket()
+        conn = db.get_connection()
+        try:
+            outcomes = db.get_outcomes(conn, self.tournament_id)
+        finally:
+            conn.close()
+        name = lambda team: team_label(teams_by_id, team) if team is not None else "nobody"
+        lines = []
+        for match in sorted(matches_by_id.values(), key=bracket_order):
+            if is_bye(match):
+                continue
+            shown = resolve_slot(match, matches_by_id, results.get, feeders)
+            real = self._real_matchup(match.id, matches_by_id, feeders)
+            where = f"match {match.id} (round {match.played_round}, {name(shown[0])} vs {name(shown[1])})"
+            if match.id in outcomes.decided:
+                how = ("walkover" if match.id in outcomes.walkovers else "skipped" if match.id in outcomes.skipped
+                       else "empty" if match.id in outcomes.empty else "played")
+                if outcomes.winners.get(match.id) != self._real_winner(match.id, matches_by_id, feeders):
+                    lines.append(f"{where}: {how}, won by {name(outcomes.winners.get(match.id))}, but really "
+                                 f"won by {name(self._real_winner(match.id, matches_by_id, feeders))}")
+            elif set(shown) != set(real) and None not in shown:
+                lines.append(f"{where}: waiting, but really {name(real[0])} vs {name(real[1])}")
+        return "".join(f"\n    {line}" for line in lines)
 
     def _decided_count(self) -> int:
         conn = db.get_connection()
@@ -1053,22 +1085,23 @@ def _menu(message) -> Optional[discord.ui.Select]:
     return next((item for item in message.view.children if isinstance(item, discord.ui.Select)), None)
 
 
-async def run_scenario(scenario: Scenario, seed: int) -> Simulation:
-    """Play one tournament from start to finish and return the simulation, with its issues and transcript."""
+async def run_scenario(scenario: Scenario, seed: int, live: Optional[TextIO] = None) -> Simulation:
+    """Play one tournament from start to finish and return the simulation, with its issues
+    and transcript. `live` is where to print the transcript as it happens, if anywhere."""
     rng = random.Random(seed)
     # Closing sign-ups draws the bracket with the random module, so it's seeded too, and put
     # back afterwards so nothing else sees the change.
     saved_random_state = random.getstate()
     random.seed(seed)
     try:
-        return await _play_scenario(scenario, rng)
+        return await _play_scenario(scenario, rng, live)
     finally:
         random.setstate(saved_random_state)
 
 
-async def _play_scenario(scenario: Scenario, rng: random.Random) -> Simulation:
+async def _play_scenario(scenario: Scenario, rng: random.Random, live: Optional[TextIO]) -> Simulation:
     with tempfile.TemporaryDirectory() as directory:
-        sim = await Simulation.create(Path(directory) / "sim.db")
+        sim = await Simulation.create(Path(directory) / "sim.db", live)
         try:
             await _play(sim, scenario, rng)
         finally:
