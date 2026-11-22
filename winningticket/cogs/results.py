@@ -26,7 +26,7 @@ from common import (
     tournament_name_autocomplete,
 )
 from embeds import mention, render_match_stats_embed
-from labels import team_label
+from labels import round_name, team_label
 from lobby_posting import refresh_signups, sync_posts
 from posting import (
     ReadyUpButton,
@@ -206,7 +206,7 @@ class ResultsCog(commands.Cog):
                 await _record_and_announce(winner_interaction, session, match, winner_id, loser_id)
 
             await pick_interaction.response.edit_message(
-                content=f"Round {match.played_round}: **{team_label(session.teams_by_id, team_a)}** vs "
+                content=f"{round_name(match)}: **{team_label(session.teams_by_id, team_a)}** vs "
                         f"**{team_label(session.teams_by_id, team_b)}** — who won?",
                 view=WinnerPicker(team_a, team_b, session.teams_by_id, record),
             )

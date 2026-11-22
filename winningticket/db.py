@@ -12,6 +12,7 @@ from bracket import (
     Match,
     MatchSpec,
     Outcomes,
+    SpecKey,
     Podium,
     UserScore,
     assign_played_rounds,
@@ -44,18 +45,19 @@ _STATUS_SQL_LIST = ", ".join(f"'{status}'" for status in STATUSES)
 # at random. seeding.seeded_pairs shows the difference.
 SEEDING_MODES = ("standard", "slide", "random")
 _SEEDING_SQL_LIST = ", ".join(f"'{mode}'" for mode in SEEDING_MODES)
-# A 5v5 event ("lobbies") has no bracket: its players are drawn into lobbies of two teams
-# instead (lobbies.py, lobby_db.py).
-FORMATS = ("single_elim", "lobbies")
+# The formats with matches are in formats.py. A 5v5 event ("lobbies") has no bracket: its
+# players are drawn into lobbies of two teams instead (lobbies.py, lobby_db.py).
+FORMATS = ("single_elim", "double_elim", "lobbies")
+BRACKET_FORMATS = ("single_elim", "double_elim")
 # Why an entrant stopped playing: they dropped out themselves, or an organizer withdrew or
 # disqualified them. Each has its own value, so it's always clear who decided.
 WITHDRAWAL_REASONS = ("dropped", "withdrawn", "disqualified")
 _WITHDRAWAL_SQL_LIST = ", ".join(f"'{reason}'" for reason in WITHDRAWAL_REASONS)
 _WITHDRAWN_DEFINITION = f"TEXT CHECK (withdrawn IN ({_WITHDRAWAL_SQL_LIST}))"
 _FORMAT_SQL_LIST = ", ".join(f"'{format}'" for format in FORMATS)
-# The parts of a tournament a match can be in (bracket.Match.bracket). Single elimination
-# only has the one.
-BRACKETS = ("W",)
+# The parts of a tournament a match can be in (bracket.Match.bracket): the main bracket,
+# and in double elimination the losers' bracket and the grand finals.
+BRACKETS = ("W", "L", "GF")
 _BRACKET_SQL_LIST = ", ".join(f"'{bracket}'" for bracket in BRACKETS)
 
 
@@ -404,7 +406,7 @@ def get_connection(path: Path | None = None) -> sqlite3.Connection:
 
 
 # Bump when an older database needs migrating, and add the migration to init_db().
-SCHEMA_VERSION = 10
+SCHEMA_VERSION = 11
 
 
 def init_db(conn: sqlite3.Connection) -> None:
@@ -848,23 +850,22 @@ def update_team(conn: sqlite3.Connection, team_id: int, name: str | None, seed: 
 
 def insert_match_spec(conn: sqlite3.Connection, tournament_id: int, spec: MatchSpec) -> int:
     cur = conn.execute(
-        """INSERT INTO matches (tournament_id, round, slot_index, team_a_id, team_b_id)
-           VALUES (?, ?, ?, ?, ?)""",
-        (tournament_id, spec.round, spec.slot_index, spec.team_a, spec.team_b),
+        """INSERT INTO matches (tournament_id, bracket, round, slot_index, team_a_id, team_b_id)
+           VALUES (?, ?, ?, ?, ?, ?)""",
+        (tournament_id, spec.bracket, spec.round, spec.slot_index, spec.team_a, spec.team_b),
     )
     return cur.lastrowid
 
 
-def link_feeders(conn: sqlite3.Connection, tournament_id: int, specs: list[MatchSpec],
-                  match_ids_by_round_slot: dict[tuple[int, int], int]) -> None:
+def link_feeders(conn: sqlite3.Connection, specs: list[MatchSpec], match_ids: dict[SpecKey, int]) -> None:
+    """Point each match at the ones its winner and loser go on to."""
     for spec in specs:
-        if spec.feeds_into_round is None:
-            continue
-        this_id = match_ids_by_round_slot[(spec.round, spec.slot_index)]
-        target_id = match_ids_by_round_slot[(spec.feeds_into_round, spec.feeds_into_slot_index)]
+        winner_target, loser_target = spec.winner_target, spec.loser_feeds_into
         conn.execute(
-            "UPDATE matches SET feeds_into_match_id = ?, feeds_into_side = ? WHERE id = ?",
-            (target_id, spec.feeds_into_side, this_id),
+            """UPDATE matches SET feeds_into_match_id = ?, feeds_into_side = ?,
+                   loser_feeds_into_match_id = ?, loser_feeds_into_side = ? WHERE id = ?""",
+            (match_ids[winner_target] if winner_target else None, spec.feeds_into_side,
+             match_ids[loser_target] if loser_target else None, spec.loser_feeds_into_side, match_ids[spec.key]),
         )
 
 

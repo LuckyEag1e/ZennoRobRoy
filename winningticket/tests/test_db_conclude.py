@@ -9,6 +9,7 @@ import pytest
 import db
 from bracket import bracket_order
 from csv_import import import_tournament, parse_csv
+from tournament_builder import close_registration
 
 BRACKET_CSV = "team_a,team_b\nA,B\nC,D\n"
 
@@ -172,6 +173,12 @@ def test_version_9_matches_keep_their_tree_and_results(tmp_path):
     # A new tournament's matches don't reuse the ids of the old ones.
     newer_id = _completed_tournament(conn, "Later")
     assert min(db.get_matches(conn, newer_id)) > max(before)
+    # The rebuilt tables take the newer formats and brackets.
+    double = db.open_registration(conn, 1, "Double", 99, None, None, "random", "double_elim")
+    for name in ("A", "B", "C"):
+        db.register_entrant(conn, double, name, None)
+    close_registration(conn, double)
+    assert {m.bracket for m in db.get_matches(conn, double).values()} == {"W", "L", "GF"}
     conn.close()
 
 

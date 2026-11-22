@@ -57,14 +57,16 @@ class HelpCog(commands.Cog):
              "bracket is drawn: `standard` (the default) seeds by rating with the top seeds playing "
              "the lowest first, `slide` has them play mid-ranked seeds first so the lowest aren't "
              "knocked out straight away, and `random` draws at random. "
-             "`/registration add` signs up "
+             "`format:double_elim` puts losers into a losers' bracket, so players are out after two "
+             "losses (up to 20 entrants). `/registration add` signs up "
              "a member for them (by name only, unless they've agreed to link their data), or an "
              "entrant with no Discord account, and `/registration remove` withdraws anyone."),
             ("Or build it from a CSV",
              "`/tournament create name:<name> csv_file:<file>`\n"
              "The CSV needs a `team_a,team_b` header and one row per round-1 matchup in "
              "bracket order (the row count must be a power of 2: 2, 4, 8, 16...). "
-             "Leave one side blank to give that entrant a bye. A CSV tournament skips step 2."),
+             "Leave one side blank to give that entrant a bye. A CSV tournament is single elimination "
+             "and skips step 2."),
             ("Calling matches into voice rooms",
              "First pick the category holding the rooms with `/admin matchrooms`, then add "
              "`match_slots:<n>` (up to the number of rooms) when you create the tournament, or set "

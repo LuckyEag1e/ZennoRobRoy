@@ -53,7 +53,7 @@ class TournamentSession:
 
 async def resolve_tournament(
     interaction: discord.Interaction, conn: sqlite3.Connection, name: str, needs_bracket: bool = True,
-    formats: tuple[str, ...] = ("single_elim",),
+    formats: tuple[str, ...] = db.BRACKET_FORMATS,
 ) -> sqlite3.Row | None:
     """Fetch a tournament by name for this guild, or send an ephemeral error and return None.
     A tournament still taking sign-ups has no bracket yet, so it's an error too unless the
@@ -223,7 +223,8 @@ def signups_message(tournament: sqlite3.Row, entrants: int) -> str:
         f"Sign-ups close <t:{int(db.from_db_time(closes_at).timestamp())}:R>."
         if closes_at is not None else "An organizer will close sign-ups."
     )
-    return (f"📝 Sign-ups are open for **{name}**! Run `/register tournament:{name}` to enter. {closing} "
+    kind = ", a double-elimination bracket: you're out after two losses" if tournament["format"] == "double_elim" else ""
+    return (f"📝 Sign-ups are open for **{name}**{kind}! Run `/register tournament:{name}` to enter. {closing} "
             f"**{entrants}** entered so far.")
 
 

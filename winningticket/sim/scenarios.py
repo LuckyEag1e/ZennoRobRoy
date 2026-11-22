@@ -16,7 +16,7 @@ from typing import Optional, TextIO
 import discord
 
 import db
-from bracket import bracket_order, final_match, is_bye, resolve_all_slots, resolve_slot
+from bracket import bracket_order, deciding_match, is_bye, resolve_all_slots, resolve_slot
 from labels import team_label
 from ratings import BASE_RATING, compute_ratings, entrant_rating
 from seeding import seeded_pairs
@@ -76,7 +76,7 @@ class Scenario:
     simultaneous: bool = False     # and the bot handles their interactions at the same instant
     co_organizer: bool = False     # a second organizer records results alongside the first
     tournaments: int = 1           # played one after another by the same people, so later ones are seeded by rating
-    format: str = "single_elim"    # or "lobbies" for a 5v5 event (sim/lobby_event.py)
+    format: str = "single_elim"    # "double_elim", or "lobbies" for a 5v5 event (sim/lobby_event.py)
     dropouts: bool = False         # as play starts, entrants drop out or are disqualified, and a game is called off
     self_reported: bool = False    # players report their own matches; organizers settle the rest
     coordinated: bool = False      # the bot calls matches into voice rooms, and players ready up
@@ -107,6 +107,10 @@ SCENARIOS = {
                  self_reported=True, coordinated=True),
         Scenario("dropouts", "As play starts, a player drops out, a guest is disqualified and a game is called off.",
                  ((DILIGENT, 4), (CASUAL, 4)), SLOPPY, guests=2, dropouts=True),
+        Scenario("double_elim", "Double elimination at once: losers drop into a second bracket, players report "
+                 "their own games, one drops out, a guest is disqualified and a game is called off.",
+                 ((DILIGENT, 3), (CASUAL, 4), (CHAOTIC, 2)), SLOPPY, guests=2, crowded=True, simultaneous=True,
+                 dropouts=True, self_reported=True, format="double_elim"),
         Scenario("lobbies", "A 5v5 event: 23 sign-ups, late ones on the waitlist, a dropout, missed check-ins, "
                  "tied and disputed reports, and one nobody answers.",
                  ((DILIGENT, 8), (CASUAL, 10), (CHAOTIC, 3)), SLOPPY, guests=2, format="lobbies"),
@@ -537,7 +541,7 @@ class TournamentRun:
             self.sim.bot.channels[category.id] = category
             await self.sim.run(org, "admin matchrooms", category=category)
             coordination = {"match_slots": MATCH_ROOMS}
-        await self.sim.run(org, "registration open", name=self.name,
+        await self.sim.run(org, "registration open", name=self.name, format=self.scenario.format,
                            closes_in_hours=1.0 if style.uses_deadline else None, **seeding, **coordination)
         self._remember_tournament_id()
         if self.rng.random() < style.wrong_order:
@@ -913,7 +917,7 @@ class TournamentRun:
         if by_seed != sorted(by_seed, reverse=True):
             self.sim._problem(f"seeds don't follow the entrants' ratings: {[round(rating) for rating in by_seed]}")
         first_round = [(m.team_a_id, m.team_b_id) for m in sorted(matches_by_id.values(), key=lambda m: m.slot_index)
-                       if m.round == 1]
+                       if m.bracket == "W" and m.round == 1]
         expected = seeded_pairs(sorted(seeds, key=seeds.get), slide=tournament["seeding_mode"] == "slide")
         if first_round != expected:
             self.sim._problem(f"round 1 isn't paired for {tournament['seeding_mode']} seeding")
@@ -1048,22 +1052,24 @@ class TournamentRun:
                     self.sim._problem(f"match {match_id}'s stored winner isn't the one who really won")
             played = db.get_outcomes(conn, self.tournament_id).played
             podium, _, scores = db.load_final_results(conn, self.tournament_id)
-            final = final_match(matches_by_id)
-            if podium.champion != self._real_winner(final.id, matches_by_id, feeders):
-                self.sim._problem("the stored champion isn't the one who won the final")
+            points = db.tournament_format(conn, self.tournament_id).points
+            real_winner = lambda match_id: self._real_winner(match_id, matches_by_id, feeders)
+            deciding = deciding_match(matches_by_id, resolve_all_slots(matches_by_id, real_winner, feeders))
+            if podium.champion != real_winner(deciding.id):
+                self.sim._problem("the stored champion isn't the one who won the deciding game")
             predictions = db.get_all_predictions(conn, self.tournament_id)
         finally:
             conn.close()
         for user_id, picks in predictions.items():
             for match in sorted(matches_by_id.values(), key=bracket_order):
-                if is_bye(match):
-                    continue
+                if is_bye(match) or None in resolve_slot(match, matches_by_id, picks.get, feeders):
+                    continue  # nothing to pick, like a grand final reset their picks don't call for
                 if match.id not in picks:
                     self.sim._problem(f"user {user_id}'s saved bracket has no pick for match {match.id}")
                 elif picks[match.id] not in resolve_slot(match, matches_by_id, picks.get, feeders):
                     self.sim._problem(f"user {user_id} picked a team that isn't in match {match.id} of their own bracket")
         expected = {
-            user_id: sum(2 ** (matches_by_id[m].played_round - 1) for m, team in picks.items() if played.get(m) == team)
+            user_id: sum(points(matches_by_id[m]) for m, team in picks.items() if played.get(m) == team)
             for user_id, picks in predictions.items()
         }
         actual = {score.user_id: score.points for score in scores}

@@ -253,10 +253,10 @@ def test_stale_results_drops_later_winner_after_earlier_result_is_cleared():
 
 
 def test_next_match_to_pick_follows_bracket_order_and_skips_byes():
-    matches_by_id, _ = _build_4_team_fixture_with_bye()
-    assert next_match_to_pick(matches_by_id, {}).id == 100
-    assert next_match_to_pick(matches_by_id, {100: 1}).id == 200
-    assert next_match_to_pick(matches_by_id, {100: 1, 200: 3}) is None
+    matches_by_id, feeders = _build_4_team_fixture_with_bye()
+    assert next_match_to_pick(matches_by_id, {}, feeders).id == 100
+    assert next_match_to_pick(matches_by_id, {100: 1}, feeders).id == 200
+    assert next_match_to_pick(matches_by_id, {100: 1, 200: 3}, feeders) is None
 
 
 def _match_between(matches_by_id, team_a, team_b):
@@ -296,8 +296,9 @@ def test_played_rounds_survive_a_missing_feeder_link():
 
 def test_next_match_to_pick_finishes_round_1_before_round_2():
     matches_by_id = matches_from_pairs([(1, None), (2, None), (3, 4), (5, None)])
-    first = next_match_to_pick(matches_by_id, {})
-    second = next_match_to_pick(matches_by_id, {first.id: 1})
+    feeders = build_feeder_index(list(matches_by_id.values()))
+    first = next_match_to_pick(matches_by_id, {}, feeders)
+    second = next_match_to_pick(matches_by_id, {first.id: 1}, feeders)
     assert {first.played_round, second.played_round} == {1}
     assert first.round == 2  # top of the bracket first, even though it's a later tree column
 

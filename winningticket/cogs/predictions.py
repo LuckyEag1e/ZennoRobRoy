@@ -7,10 +7,10 @@ from discord import app_commands
 from discord.ext import commands
 
 import db
-from bracket import Match, compute_leaderboard, is_bye, matches_in_round, next_match_to_pick, resolve_all_slots, resolve_slot
+from bracket import Match, compute_leaderboard, next_match_to_pick, resolve_all_slots, resolve_slot
 from common import BotView, resolve_tournament, tournament_name_autocomplete
 from embeds import render_my_picks_embed
-from labels import pick_review_lines, team_label
+from labels import pick_review_lines, pick_step_title, team_label
 
 SESSION_TIMEOUT_SECONDS = 600
 
@@ -50,7 +50,7 @@ class PredictionSession:
 
 
 def build_step_payload(session: PredictionSession) -> tuple[discord.Embed, discord.ui.View]:
-    match = next_match_to_pick(session.matches_by_id, session.picks)
+    match = next_match_to_pick(session.matches_by_id, session.picks, session.feeders_by_target)
     if match is None:
         return build_confirm_payload(session)
 
@@ -60,9 +60,8 @@ def build_step_payload(session: PredictionSession) -> tuple[discord.Embed, disco
     a_label = team_label(session.teams_by_id, team_a)
     b_label = team_label(session.teams_by_id, team_b)
 
-    round_matches = [m for m in matches_in_round(session.matches_by_id, match.played_round) if not is_bye(m)]
     embed = discord.Embed(
-        title=f"Round {match.played_round} — Match {round_matches.index(match) + 1} of {len(round_matches)}",
+        title=pick_step_title(match, session.matches_by_id),
         description="Who do you predict will win this matchup?",
     )
     embed.add_field(name=a_label, value="​", inline=True)
@@ -116,7 +115,7 @@ class TeamChoiceButton(discord.ui.Button):
     async def callback(self, interaction: discord.Interaction) -> None:
         # A double-click or a button on an older step answers a matchup that's already
         # been picked; ignore it rather than overwrite the pick.
-        awaited = next_match_to_pick(self.session.matches_by_id, self.session.picks)
+        awaited = next_match_to_pick(self.session.matches_by_id, self.session.picks, self.session.feeders_by_target)
         if awaited is None or awaited.id != self.match_id:
             await interaction.response.defer()
             return
@@ -140,7 +139,7 @@ class ConfirmSubmitButton(discord.ui.Button):
                 )
                 await _dismiss(old_message)
                 return
-            if next_match_to_pick(self.session.matches_by_id, self.session.picks) is not None:
+            if next_match_to_pick(self.session.matches_by_id, self.session.picks, self.session.feeders_by_target) is not None:
                 await interaction.response.send_message(
                     "Your bracket isn't finished yet. Run `/predict` again to fill it in.", ephemeral=True
                 )

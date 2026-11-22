@@ -8,7 +8,7 @@ import discord
 
 from ascii_bracket import prediction_marker, real_result_marker, render_tree
 from bracket import Match, Podium, UserScore, ranked_places
-from labels import crowd_verdict, join_within, pick_share, pickem_podium_lines, podium_lines, score_label, team_label
+from labels import crowd_verdict, join_within, pick_share, pickem_podium_lines, podium_lines, round_name, score_label, team_label
 
 # Discord rejects an embed field value or description longer than these.
 EMBED_FIELD_LIMIT = 1024
@@ -105,7 +105,7 @@ def render_match_stats_embed(
 ) -> discord.Embed:
     total = sum(counts.values())
     embed = discord.Embed(
-        title=f"Round {match.played_round} pick breakdown: {tournament_name}",
+        title=f"{round_name(match)} pick breakdown: {tournament_name}",
         description=crowd_verdict(counts, team_a_id, team_b_id, teams_by_id),
     )
     for team_id in (team_a_id, team_b_id):

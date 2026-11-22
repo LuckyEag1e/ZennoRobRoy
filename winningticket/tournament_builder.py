@@ -29,9 +29,8 @@ class RegistrationClosedError(Exception):
 def build_matches(conn: sqlite3.Connection, tournament_id: int, specs: list[MatchSpec]) -> None:
     """Add a format's matches, whose stored teams are existing team ids. It doesn't commit,
     so the caller can save them together with whatever goes with them."""
-    match_ids_by_round_slot = {(spec.round, spec.slot_index): db.insert_match_spec(conn, tournament_id, spec)
-                               for spec in specs}
-    db.link_feeders(conn, tournament_id, specs, match_ids_by_round_slot)
+    match_ids = {spec.key: db.insert_match_spec(conn, tournament_id, spec) for spec in specs}
+    db.link_feeders(conn, specs, match_ids)
 
 
 def close_registration(conn: sqlite3.Connection, tournament_id: int, rng: random.Random | None = None,
