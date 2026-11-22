@@ -269,10 +269,18 @@ class Simulation:
         return interaction
 
     async def choose(self, user: FakeUser, message: FakeMessage, value: str) -> Optional[FakeInteraction]:
-        """Pick `value` from the select menu on `message`."""
+        """Pick `value` from the select menu on `message`, pressing Next first while it's
+        on a later page of a menu that pages (common.MatchPicker)."""
         await self._turn()
-        menu = next((item for item in self._items(user, message) if isinstance(item, discord.ui.Select)), None)
-        if menu is None or value not in [option.value for option in menu.options]:
+        menu = self._select_menu(user, message)
+        while menu is not None and value not in [option.value for option in menu.options]:
+            next_page = next((item for item in self._items(user, message) if isinstance(item, discord.ui.Button)
+                              and item.label == "Next" and not item.disabled), None)
+            if next_page is None:
+                return None
+            await self.click(user, message, "Next")
+            menu = self._select_menu(user, message)
+        if menu is None:
             return None
         label = next(option.label for option in menu.options if option.value == value)
         self._begin(user, f"picks '{label}'")
@@ -281,6 +289,9 @@ class Simulation:
                                       data={"custom_id": menu.custom_id, "values": [value]})
         await self._dispatch(interaction, lambda: self._run_item(message.view, menu, interaction))
         return interaction
+
+    def _select_menu(self, user: FakeUser, message: FakeMessage) -> Optional[discord.ui.Select]:
+        return next((item for item in self._items(user, message) if isinstance(item, discord.ui.Select)), None)
 
     async def submit_form(self, user: FakeUser, modal: discord.ui.Modal, text: str) -> Optional[FakeInteraction]:
         """Type `text` into a one-field form and send it."""
