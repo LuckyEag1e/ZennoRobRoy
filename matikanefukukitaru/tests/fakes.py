@@ -105,8 +105,9 @@ class FakeInteraction:
 
 
 async def invoke(cog, command_name: str, interaction: FakeInteraction, **options):
-    """Run one of `cog`'s slash commands the way discord.py would, then return the reply."""
-    command = next(c for c in cog.get_app_commands() if c.name == command_name)
+    """Run one of `cog`'s slash commands the way discord.py would, then return the reply.
+    A subcommand is named with a space, as Discord shows it: "gacha join"."""
+    command = next(c for c in cog.walk_app_commands() if c.qualified_name == command_name)
     await command.callback(cog, interaction, **options)
     assert interaction.reply is not None, f"/{command_name} never answered the interaction"
     return interaction.reply

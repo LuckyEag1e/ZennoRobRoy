@@ -39,6 +39,8 @@ CREATE TABLE IF NOT EXISTS pulls (
     featured    INTEGER NOT NULL CHECK (featured BETWEEN 0 AND pulls),
     -- SSRs that weren't the featured one. Every pull is one card, so featured + off_banner <= pulls.
     off_banner  INTEGER NOT NULL DEFAULT 0 CHECK (off_banner >= 0 AND featured + off_banner <= pulls),
+    -- SR cards pulled. Also one card per pull, so featured + off_banner + sr <= pulls.
+    sr          INTEGER NOT NULL DEFAULT 0 CHECK (sr >= 0 AND featured + off_banner + sr <= pulls),
     status      TEXT    NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'approved', 'rejected')),
     reported_at TEXT    NOT NULL,
     decided_by  INTEGER,
@@ -74,6 +76,7 @@ class Pull:
     pulls: int
     featured: int
     off_banner: int
+    sr: int
     status: str
     decided_by: Optional[int]
 
@@ -104,6 +107,9 @@ class Store:
             # Reports from before this column didn't say, so they count as none.
             with self._conn:
                 self._conn.execute("ALTER TABLE pulls ADD COLUMN off_banner INTEGER NOT NULL DEFAULT 0")
+        if "sr" not in columns:
+            with self._conn:
+                self._conn.execute("ALTER TABLE pulls ADD COLUMN sr INTEGER NOT NULL DEFAULT 0")
 
     def close(self) -> None:
         self._conn.close()
@@ -152,13 +158,14 @@ class Store:
 
     # Pulls
 
-    def record_pull(self, banner_id: int, user_id: int, *, pulls: int, featured: int, off_banner: int) -> int:
+    def record_pull(self, banner_id: int, user_id: int, *, pulls: int, featured: int, off_banner: int,
+                    sr: int) -> int:
         """Saves a reported batch of pulls as pending and returns its id."""
         with self._conn:
             cursor = self._conn.execute(
-                "INSERT INTO pulls (banner_id, user_id, pulls, featured, off_banner, reported_at)"
-                " VALUES (?, ?, ?, ?, ?, ?)",
-                (banner_id, user_id, pulls, featured, off_banner, _now()))
+                "INSERT INTO pulls (banner_id, user_id, pulls, featured, off_banner, sr, reported_at)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (banner_id, user_id, pulls, featured, off_banner, sr, _now()))
         return cursor.lastrowid
 
     def get_pull(self, pull_id: int) -> Optional[Pull]:
@@ -166,8 +173,7 @@ class Store:
         if row is None:
             return None
         return Pull(row["id"], row["banner_id"], row["user_id"], row["pulls"], row["featured"], row["off_banner"],
-                    row["status"],
-                    row["decided_by"])
+                    row["sr"], row["status"], row["decided_by"])
 
     def decide(self, pull_id: int, *, approver_id: int, approved: bool) -> Pull:
         # Only a pending pull changes, so two approvers clicking at once can't both decide it.
@@ -179,9 +185,10 @@ class Store:
             raise AlreadyDecided(pull_id)
         return self.get_pull(pull_id)
 
-    def totals(self, banner_id: int, user_id: int) -> tuple[int, int, int]:
-        """(pulls, featured, off_banner) the user has had approved on the banner."""
+    def totals(self, banner_id: int, user_id: int) -> tuple[int, int, int, int]:
+        """(pulls, featured, off_banner, sr) the user has had approved on the banner."""
         row = self._conn.execute(
-            "SELECT COALESCE(SUM(pulls), 0), COALESCE(SUM(featured), 0), COALESCE(SUM(off_banner), 0) FROM pulls"
+            "SELECT COALESCE(SUM(pulls), 0), COALESCE(SUM(featured), 0), COALESCE(SUM(off_banner), 0),"
+            " COALESCE(SUM(sr), 0) FROM pulls"
             " WHERE banner_id = ? AND user_id = ? AND status = 'approved'", (banner_id, user_id)).fetchone()
-        return row[0], row[1], row[2]
+        return row[0], row[1], row[2], row[3]

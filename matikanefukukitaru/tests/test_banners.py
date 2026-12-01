@@ -46,11 +46,12 @@ def world():
     return World()
 
 
-def pending_pull(world, user=None, pulls=10, featured=1, off_banner=2):
+def pending_pull(world, user=None, pulls=10, featured=1, off_banner=2, sr=3):
     user = user or world.member
     world.create()
-    world.run("join", user, banner="Summer Maruzensky")
-    reply = world.run("pulled", user, banner="Summer Maruzensky", pulls=pulls, featured=featured, off_banner=off_banner)
+    world.run("gacha join", user, banner="Summer Maruzensky")
+    reply = world.run("pulled", user, banner="Summer Maruzensky", pulls=pulls, featured=featured, off_banner=off_banner,
+                      sr=sr)
     [pull_id] = {button.pull_id for button in buttons(reply)}
     return pull_id
 
@@ -77,7 +78,7 @@ def test_admins_the_owner_and_the_approver_role_can_create_banners(world, who):
 
 def test_the_banner_announcement_shows_what_it_is(world):
     reply = world.create(featured_rate=1.5)
-    for detail in ("Summer Maruzensky", "Maruzensky (Summer)", "1.5%", "2026-12-10", "/join"):
+    for detail in ("Summer Maruzensky", "Maruzensky (Summer)", "1.5%", "2026-12-10", "/gacha join"):
         assert detail in reply.content
 
 
@@ -113,12 +114,12 @@ def test_two_banners_cannot_share_a_name(world):
     assert "already" in reply.content
 
 
-# /join
+# /gacha join
 
 
 def test_members_can_join_an_open_banner(world):
     world.create()
-    reply = world.run("join", world.member, banner="Summer Maruzensky")
+    reply = world.run("gacha join", world.member, banner="Summer Maruzensky")
     assert reply.ephemeral
     [banner] = world.store.open_banners(world.guild.id, TODAY)
     assert world.store.has_joined(banner.id, world.member.id)
@@ -126,12 +127,12 @@ def test_members_can_join_an_open_banner(world):
 
 def test_joining_twice_says_you_are_already_in(world):
     world.create()
-    world.run("join", world.member, banner="Summer Maruzensky")
-    assert "already" in world.run("join", world.member, banner="Summer Maruzensky").content
+    world.run("gacha join", world.member, banner="Summer Maruzensky")
+    assert "already" in world.run("gacha join", world.member, banner="Summer Maruzensky").content
 
 
 def test_joining_a_banner_that_does_not_exist_says_so(world):
-    reply = world.run("join", world.member, banner="Nope")
+    reply = world.run("gacha join", world.member, banner="Nope")
     assert reply.ephemeral
     assert "Nope" in reply.content
 
@@ -148,24 +149,24 @@ def test_the_banner_option_suggests_open_banners_matching_what_was_typed(world):
 
 def test_you_have_to_join_a_banner_before_reporting_pulls_on_it(world):
     world.create()
-    reply = world.run("pulled", world.member, banner="Summer Maruzensky", pulls=10, featured=1, off_banner=0)
+    reply = world.run("pulled", world.member, banner="Summer Maruzensky", pulls=10, featured=1, off_banner=0, sr=0)
     assert reply.ephemeral
-    assert "/join" in reply.content
+    assert "/gacha join" in reply.content
 
 
-@pytest.mark.parametrize("featured, off_banner", [(11, 0), (0, 11), (6, 5)])
-def test_featured_and_off_banner_ssrs_together_cannot_be_more_than_the_pulls(world, featured, off_banner):
+@pytest.mark.parametrize("featured, off_banner, sr", [(11, 0, 0), (0, 11, 0), (0, 0, 11), (6, 5, 0), (4, 3, 4)])
+def test_featured_off_banner_ssrs_and_srs_together_cannot_be_more_than_the_pulls(world, featured, off_banner, sr):
     world.create()
-    world.run("join", world.member, banner="Summer Maruzensky")
+    world.run("gacha join", world.member, banner="Summer Maruzensky")
     reply = world.run("pulled", world.member, banner="Summer Maruzensky", pulls=10, featured=featured,
-                      off_banner=off_banner)
+                      off_banner=off_banner, sr=sr)
     assert reply.ephemeral
 
 
-def test_every_pull_can_be_an_ssr(world):
+def test_every_pull_can_be_an_ssr_or_an_sr(world):
     world.create()
-    world.run("join", world.member, banner="Summer Maruzensky")
-    reply = world.run("pulled", world.member, banner="Summer Maruzensky", pulls=10, featured=5, off_banner=5)
+    world.run("gacha join", world.member, banner="Summer Maruzensky")
+    reply = world.run("pulled", world.member, banner="Summer Maruzensky", pulls=10, featured=2, off_banner=3, sr=5)
     assert not reply.ephemeral
 
 
@@ -177,19 +178,22 @@ def test_the_pulled_options_are_named_for_what_they_count(world):
         "number_of_pulls": "Number of Pulls",
         "count_of_featured": "Count of Featured",
         "count_of_off_banner_ssrs": "Count of Off-banner SSRs",
+        "count_of_srs": "Count of SRs",
     }
 
 
 def test_a_report_is_posted_publicly_for_approval(world):
     world.create()
-    world.run("join", world.member, banner="Summer Maruzensky")
-    reply = world.run("pulled", world.member, banner="Summer Maruzensky", pulls=10, featured=1, off_banner=2)
+    world.run("gacha join", world.member, banner="Summer Maruzensky")
+    reply = world.run("pulled", world.member, banner="Summer Maruzensky", pulls=10, featured=1, off_banner=2,
+                      sr=3)
     assert not reply.ephemeral
     assert world.member.mention in reply.content
     assert "10" in reply.content and "1 featured" in reply.content and "2 off-banner SSRs" in reply.content
+    assert "3 SRs" in reply.content
     assert sorted(button.action for button in buttons(reply)) == ["approve", "reject"]
     [banner] = world.store.open_banners(world.guild.id, TODAY)
-    assert world.store.totals(banner.id, world.member.id) == (0, 0, 0)  # not until approved
+    assert world.store.totals(banner.id, world.member.id) == (0, 0, 0, 0)  # not until approved
 
 
 # Approving and rejecting
@@ -214,15 +218,15 @@ def test_approvers_can_approve_their_own_pulls(world, who):
 
 @pytest.mark.parametrize("who", ["admin", "owner", "pr_head"])
 def test_approving_counts_the_pulls_and_closes_the_post(world, who):
-    pull_id = pending_pull(world, pulls=10, featured=1, off_banner=2)
+    pull_id = pending_pull(world, pulls=10, featured=1, off_banner=2, sr=3)
     reply = world.click(getattr(world, who), pull_id, "approve")
     assert reply.edited
     assert reply.view is None
     pull = world.store.get_pull(pull_id)
     assert pull.status == "approved"
-    assert world.store.totals(pull.banner_id, world.member.id) == (10, 1, 2)
+    assert world.store.totals(pull.banner_id, world.member.id) == (10, 1, 2, 3)
     assert "approved" in reply.content.lower()
-    assert "10 pulls, 1 featured, 2 off-banner SSRs" in reply.content  # the running total
+    assert "10 pulls, 1 featured, 2 off-banner SSRs, 3 SRs" in reply.content  # the running total
 
 
 def test_rejecting_does_not_count_the_pulls(world):
@@ -231,7 +235,7 @@ def test_rejecting_does_not_count_the_pulls(world):
     assert reply.edited and reply.view is None
     pull = world.store.get_pull(pull_id)
     assert pull.status == "rejected"
-    assert world.store.totals(pull.banner_id, world.member.id) == (0, 0, 0)
+    assert world.store.totals(pull.banner_id, world.member.id) == (0, 0, 0, 0)
 
 
 def test_a_second_click_after_a_decision_changes_nothing(world):
@@ -253,8 +257,8 @@ def test_buttons_still_work_after_a_restart(world):
 def test_fuku_posts_have_her_fortune_telling_flair(world):
     sparkle = ("🔮", "✨")
     assert any(emoji in world.create().content for emoji in sparkle)
-    assert any(emoji in world.run("join", world.member, banner="Summer Maruzensky").content for emoji in sparkle)
-    report = world.run("pulled", world.member, banner="Summer Maruzensky", pulls=10, featured=1, off_banner=0)
+    assert any(emoji in world.run("gacha join", world.member, banner="Summer Maruzensky").content for emoji in sparkle)
+    report = world.run("pulled", world.member, banner="Summer Maruzensky", pulls=10, featured=1, off_banner=0, sr=0)
     assert any(emoji in report.content for emoji in sparkle)
     [pull_id] = {button.pull_id for button in buttons(report)}
     approved = world.click(world.admin, pull_id, "approve")
@@ -265,6 +269,12 @@ def test_fuku_posts_have_her_fortune_telling_flair(world):
                                             (1, "pulled **1** time on the **Summer Maruzensky** banner")])
 def test_a_report_reads_as_a_sentence(world, pulls, wording):
     world.create()
-    world.run("join", world.member, banner="Summer Maruzensky")
-    reply = world.run("pulled", world.member, banner="Summer Maruzensky", pulls=pulls, featured=0, off_banner=0)
+    world.run("gacha join", world.member, banner="Summer Maruzensky")
+    reply = world.run("pulled", world.member, banner="Summer Maruzensky", pulls=pulls, featured=0, off_banner=0, sr=0)
     assert wording in reply.content
+
+
+def test_join_lives_under_gacha(world):
+    names = {command.qualified_name for command in world.cog.walk_app_commands()}
+    assert "gacha join" in names
+    assert "join" not in names

@@ -1,4 +1,4 @@
-"""Gacha banners: staff create them, members /join and report their pulls with /pulled, and
+"""Gacha banners: staff create them, members /gacha join and report their pulls with /pulled, and
 each report only counts once an approver presses Approve on it."""
 
 from __future__ import annotations
@@ -30,10 +30,10 @@ def is_approver(user, guild, approver_role_id: Optional[int]) -> bool:
     return approver_role_id is not None and any(role.id == approver_role_id for role in getattr(user, "roles", []))
 
 
-def describe_report(user_id: int, banner: Banner, pulls: int, featured: int, off_banner: int) -> str:
+def describe_report(user_id: int, banner: Banner, pulls: int, featured: int, off_banner: int, sr: int) -> str:
     times = "time" if pulls == 1 else "times"
     return (f"<@{user_id}> pulled **{pulls}** {times} on the **{banner.name}** banner: "
-            f"{featured} featured, {off_banner} off-banner SSRs.")
+            f"{featured} featured, {off_banner} off-banner SSRs, {sr} SRs.")
 
 
 class PullDecisionButton(discord.ui.DynamicItem[discord.ui.Button],
@@ -80,7 +80,7 @@ class BannerCog(commands.Cog):
 
     @app_commands.command(name="create_banner", description="Start a new gacha banner (admins only)")
     @app_commands.guild_only()
-    @app_commands.describe(name="What members pick in /join", featured="The featured character or card",
+    @app_commands.describe(name="What members pick in /gacha join", featured="The featured character or card",
                            end_date="Last day of the banner, YYYY-MM-DD (UTC)",
                            featured_rate="Chance of the featured pull, in percent (default 0.75)")
     async def create_banner(self, interaction: discord.Interaction, name: str, featured: str, end_date: str,
@@ -113,10 +113,11 @@ class BannerCog(commands.Cog):
             f"🔮 New banner: **{banner.name}** ✨\n"
             f"✨ Featured: **{banner.featured}** at {banner.featured_rate:g}%\n"
             f"Open until the end of {banner.ends_on.isoformat()} (UTC)\n"
-            f"🔮 Use `/join` to take part, then `/pulled` to report your pulls.")
+            f"🔮 Use `/gacha join` to take part, then `/pulled` to report your pulls.")
 
-    @app_commands.command(name="join", description="Join a gacha banner")
-    @app_commands.guild_only()
+    gacha = app_commands.Group(name="gacha", description="Gacha banners", guild_only=True)
+
+    @gacha.command(name="join", description="Join a gacha banner")
     @app_commands.describe(banner="The banner to join")
     async def join(self, interaction: discord.Interaction, banner: str) -> None:
         found = self.store.find_open_banner(interaction.guild_id, banner, self.today())
@@ -132,29 +133,30 @@ class BannerCog(commands.Cog):
     @app_commands.command(name="pulled", description="Report pulls on a banner; an approver confirms them")
     @app_commands.guild_only()
     @app_commands.rename(pulls="number_of_pulls", featured="count_of_featured",
-                         off_banner="count_of_off_banner_ssrs")
+                         off_banner="count_of_off_banner_ssrs", sr="count_of_srs")
     @app_commands.describe(banner="The banner you pulled on", pulls="Number of Pulls", featured="Count of Featured",
-                           off_banner="Count of Off-banner SSRs")
+                           off_banner="Count of Off-banner SSRs", sr="Count of SRs")
     async def pulled(self, interaction: discord.Interaction, banner: str,
                      pulls: app_commands.Range[int, 1, MAX_PULLS_PER_REPORT],
                      featured: app_commands.Range[int, 0, MAX_PULLS_PER_REPORT],
-                     off_banner: app_commands.Range[int, 0, MAX_PULLS_PER_REPORT]) -> None:
+                     off_banner: app_commands.Range[int, 0, MAX_PULLS_PER_REPORT],
+                     sr: app_commands.Range[int, 0, MAX_PULLS_PER_REPORT]) -> None:
         found = self.store.find_open_banner(interaction.guild_id, banner, self.today())
         if found is None:
             await interaction.response.send_message(f"There's no open banner called **{banner}**.", ephemeral=True)
             return
         if not self.store.has_joined(found.id, interaction.user.id):
-            await interaction.response.send_message(f"Use `/join` on **{found.name}** first.", ephemeral=True)
+            await interaction.response.send_message(f"Use `/gacha join` on **{found.name}** first.", ephemeral=True)
             return
-        if featured + off_banner > pulls:
+        if featured + off_banner + sr > pulls:
             await interaction.response.send_message(
-                "Each pull gives one card, so featured plus off-banner SSRs can't be more than the number of pulls.",
-                ephemeral=True)
+                "Each pull gives one card, so featured, off-banner SSRs and SRs together can't be more than "
+                "the number of pulls.", ephemeral=True)
             return
         pull_id = self.store.record_pull(found.id, interaction.user.id, pulls=pulls, featured=featured,
-                                         off_banner=off_banner)
+                                         off_banner=off_banner, sr=sr)
         await interaction.response.send_message(
-            describe_report(interaction.user.id, found, pulls, featured, off_banner) + "\n🔮 Waiting for an approver.",
+            describe_report(interaction.user.id, found, pulls, featured, off_banner, sr) + "\n🔮 Waiting for an approver.",
             view=decision_view(pull_id))
 
     @join.autocomplete("banner")
@@ -179,11 +181,12 @@ class BannerCog(commands.Cog):
             await interaction.response.send_message("Someone already decided on this one.", ephemeral=True)
             return
         banner = self.store.get_banner(pull.banner_id)
-        text = describe_report(pull.user_id, banner, pull.pulls, pull.featured, pull.off_banner)
+        text = describe_report(pull.user_id, banner, pull.pulls, pull.featured, pull.off_banner, pull.sr)
         if approved:
-            total_pulls, total_featured, total_off_banner = self.store.totals(banner.id, pull.user_id)
+            total_pulls, total_featured, total_off_banner, total_sr = self.store.totals(banner.id, pull.user_id)
             text += (f"\n✅ Approved by {interaction.user.mention}. ✨ Total on this banner: "
-                     f"{total_pulls} pulls, {total_featured} featured, {total_off_banner} off-banner SSRs.")
+                     f"{total_pulls} pulls, {total_featured} featured, {total_off_banner} off-banner SSRs, "
+                     f"{total_sr} SRs.")
         else:
             text += f"\n❌ Rejected by {interaction.user.mention}."
         await interaction.response.edit_message(content=text, view=None)

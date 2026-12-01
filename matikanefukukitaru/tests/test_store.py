@@ -58,24 +58,25 @@ def test_joining_twice_only_counts_once(store):
 
 def test_only_approved_pulls_count_towards_a_users_totals(store):
     banner = make_banner(store)
-    first = store.record_pull(banner.id, 5, pulls=10, featured=1, off_banner=2)
-    second = store.record_pull(banner.id, 5, pulls=10, featured=0, off_banner=1)
-    third = store.record_pull(banner.id, 5, pulls=50, featured=2, off_banner=4)
+    first = store.record_pull(banner.id, 5, pulls=10, featured=1, off_banner=2, sr=3)
+    second = store.record_pull(banner.id, 5, pulls=10, featured=0, off_banner=1, sr=4)
+    third = store.record_pull(banner.id, 5, pulls=50, featured=2, off_banner=4, sr=9)
     assert store.get_pull(first).status == "pending"
     assert store.get_pull(first).off_banner == 2
-    assert store.totals(banner.id, 5) == (0, 0, 0)
+    assert store.get_pull(first).sr == 3
+    assert store.totals(banner.id, 5) == (0, 0, 0, 0)
 
     store.decide(first, approver_id=7, approved=True)
     store.decide(second, approver_id=7, approved=True)
     store.decide(third, approver_id=7, approved=False)
-    assert store.totals(banner.id, 5) == (20, 1, 3)
+    assert store.totals(banner.id, 5) == (20, 1, 3, 7)
     assert store.get_pull(third).status == "rejected"
     assert store.get_pull(first).decided_by == 7
 
 
 def test_a_pull_can_only_be_decided_once(store):
     banner = make_banner(store)
-    pull = store.record_pull(banner.id, 5, pulls=10, featured=1, off_banner=0)
+    pull = store.record_pull(banner.id, 5, pulls=10, featured=1, off_banner=0, sr=0)
     store.decide(pull, approver_id=7, approved=False)
     with pytest.raises(AlreadyDecided):
         store.decide(pull, approver_id=8, approved=True)
@@ -87,14 +88,14 @@ def test_everything_survives_a_restart(tmp_path):
     first = Store(path)
     banner = make_banner(first)
     first.join(banner.id, 5)
-    pull = first.record_pull(banner.id, 5, pulls=10, featured=1, off_banner=2)
+    pull = first.record_pull(banner.id, 5, pulls=10, featured=1, off_banner=2, sr=3)
     first.decide(pull, approver_id=7, approved=True)
     first.close()
 
     again = Store(path)
     assert again.find_open_banner(GUILD, "Summer Maruzensky", TODAY) == banner
     assert again.has_joined(banner.id, 5)
-    assert again.totals(banner.id, 5) == (10, 1, 2)
+    assert again.totals(banner.id, 5) == (10, 1, 2, 3)
 
 
 def test_a_database_from_before_off_banner_ssrs_were_counted_still_opens(tmp_path):
@@ -114,7 +115,30 @@ def test_a_database_from_before_off_banner_ssrs_were_counted_still_opens(tmp_pat
     old.close()
 
     store = Store(path)
-    assert store.totals(1, 5) == (10, 1, 0)  # older reports didn't say, so they count as none
-    new = store.record_pull(1, 5, pulls=10, featured=0, off_banner=3)
+    assert store.totals(1, 5) == (10, 1, 0, 0)  # older reports didn't say, so they count as none
+    new = store.record_pull(1, 5, pulls=10, featured=0, off_banner=3, sr=2)
     store.decide(new, approver_id=7, approved=True)
-    assert store.totals(1, 5) == (20, 1, 3)
+    assert store.totals(1, 5) == (20, 1, 3, 2)
+
+
+def test_a_database_from_before_srs_were_counted_still_opens(tmp_path):
+    # The second version of Fuku counted off-banner SSRs but not SRs.
+    path = tmp_path / "fuku.db"
+    old = sqlite3.connect(path)
+    old.executescript("""
+        CREATE TABLE banners (id INTEGER PRIMARY KEY, guild_id INTEGER NOT NULL, name TEXT NOT NULL COLLATE NOCASE,
+            featured TEXT NOT NULL, featured_rate REAL NOT NULL, ends_on TEXT NOT NULL, created_by INTEGER NOT NULL,
+            created_at TEXT NOT NULL, UNIQUE (guild_id, name));
+        CREATE TABLE pulls (id INTEGER PRIMARY KEY, banner_id INTEGER NOT NULL, user_id INTEGER NOT NULL,
+            pulls INTEGER NOT NULL, featured INTEGER NOT NULL, off_banner INTEGER NOT NULL DEFAULT 0,
+            status TEXT NOT NULL DEFAULT 'pending', reported_at TEXT NOT NULL, decided_by INTEGER, decided_at TEXT);
+        INSERT INTO banners VALUES (1, 1, 'Old', 'Someone', 0.75, '2026-12-10', 99, '2026-11-27');
+        INSERT INTO pulls VALUES (1, 1, 5, 10, 1, 2, 'approved', '2026-11-27', 7, '2026-11-27');
+    """)
+    old.close()
+
+    store = Store(path)
+    assert store.totals(1, 5) == (10, 1, 2, 0)  # older reports didn't say, so they count as none
+    new = store.record_pull(1, 5, pulls=10, featured=0, off_banner=1, sr=4)
+    store.decide(new, approver_id=7, approved=True)
+    assert store.totals(1, 5) == (20, 1, 3, 4)
