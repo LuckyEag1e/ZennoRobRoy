@@ -16,7 +16,7 @@ def store():
 
 def make_banner(store, name="Summer Maruzensky", guild=GUILD, ends_on=date(2026, 12, 10)):
     return store.create_banner(guild, name, featured="Maruzensky (Summer)", featured_rate=0.75,
-                               ends_on=ends_on, created_by=99)
+                               ends_on=ends_on, created_by=99, featured_value=3, off_banner_value=1)
 
 
 def test_a_new_banner_is_open_and_found_by_name_in_any_case(store):
@@ -26,6 +26,38 @@ def test_a_new_banner_is_open_and_found_by_name_in_any_case(store):
     assert found.featured == "Maruzensky (Summer)"
     assert found.featured_rate == 0.75
     assert found.ends_on == date(2026, 12, 10)
+    assert (found.featured_value, found.off_banner_value) == (3, 1)
+
+
+def test_find_banner_finds_finished_banners_too_but_only_this_servers(store):
+    banner = make_banner(store, ends_on=date(2026, 11, 1))
+    assert store.find_banner(GUILD, "summer maruzensky") == banner
+    assert store.find_banner(GUILD + 1, "Summer Maruzensky") is None
+    assert store.find_banner(GUILD, "Nope") is None
+
+
+def test_all_banners_lists_this_servers_newest_first(store):
+    old = make_banner(store, name="Old", ends_on=date(2026, 11, 1))
+    new = make_banner(store, name="New")
+    make_banner(store, name="Elsewhere", guild=GUILD + 1)
+    assert store.all_banners(GUILD) == [new, old]
+
+
+def test_standings_add_up_each_users_approved_pulls(store):
+    banner = make_banner(store)
+    other = make_banner(store, name="Other")
+    store.decide(store.record_pull(banner.id, 5, pulls=10, featured=1, off_banner=2, sr=3), approver_id=7,
+                 approved=True)
+    store.decide(store.record_pull(banner.id, 5, pulls=10, featured=1, off_banner=0, sr=1), approver_id=7,
+                 approved=True)
+    store.decide(store.record_pull(banner.id, 6, pulls=10, featured=0, off_banner=1, sr=0), approver_id=7,
+                 approved=True)
+    store.decide(store.record_pull(banner.id, 6, pulls=10, featured=5, off_banner=0, sr=0), approver_id=7,
+                 approved=False)
+    store.record_pull(banner.id, 8, pulls=10, featured=5, off_banner=0, sr=0)  # still pending
+    store.decide(store.record_pull(other.id, 5, pulls=10, featured=5, off_banner=0, sr=0), approver_id=7,
+                 approved=True)
+    assert sorted(store.standings(banner.id)) == [(5, 2, 2, 4), (6, 0, 1, 0)]  # (user, featured, off_banner, sr)
 
 
 def test_banner_names_are_unique_per_server_ignoring_case(store):
@@ -139,6 +171,8 @@ def test_a_database_from_before_srs_were_counted_still_opens(tmp_path):
 
     store = Store(path)
     assert store.totals(1, 5) == (10, 1, 2, 0)  # older reports didn't say, so they count as none
+    banner = store.get_banner(1)
+    assert (banner.featured_value, banner.off_banner_value) == (0, 0)  # nor did older banners
     new = store.record_pull(1, 5, pulls=10, featured=0, off_banner=1, sr=4)
     store.decide(new, approver_id=7, approved=True)
     assert store.totals(1, 5) == (20, 1, 3, 4)

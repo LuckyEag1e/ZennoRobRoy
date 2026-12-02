@@ -54,6 +54,7 @@ class Reply:
     view: Optional[object] = None
     # True when the reply replaced the message the clicked button was on (edit_message).
     edited: bool = False
+    allowed_mentions: Optional[object] = None
 
 
 class InteractionAlreadyAnswered(Exception):
@@ -68,10 +69,11 @@ class FakeResponse:
         return self._interaction.reply is not None
 
     async def send_message(self, content: Optional[str] = None, *, embed=None, ephemeral: bool = False,
-                           view=None, **_) -> None:
+                           view=None, allowed_mentions=None, **_) -> None:
         if self.is_done():
             raise InteractionAlreadyAnswered()
-        self._interaction.reply = Reply(content=content, embed=embed, ephemeral=ephemeral, view=view)
+        self._interaction.reply = Reply(content=content, embed=embed, ephemeral=ephemeral, view=view,
+                                        allowed_mentions=allowed_mentions)
 
     async def edit_message(self, *, content: Optional[str] = None, embed=None, view=None, **_) -> None:
         if self.is_done():

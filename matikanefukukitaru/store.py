@@ -23,6 +23,9 @@ CREATE TABLE IF NOT EXISTS banners (
     ends_on       TEXT    NOT NULL,  -- YYYY-MM-DD; open through the end of that day (UTC)
     created_by    INTEGER NOT NULL,
     created_at    TEXT    NOT NULL,
+    -- Ranking points for each approved card of that kind.
+    featured_value   INTEGER NOT NULL DEFAULT 0 CHECK (featured_value >= 0),
+    off_banner_value INTEGER NOT NULL DEFAULT 0 CHECK (off_banner_value >= 0),
     UNIQUE (guild_id, name)
 );
 CREATE TABLE IF NOT EXISTS entrants (
@@ -66,6 +69,8 @@ class Banner:
     featured_rate: float
     ends_on: date
     created_by: int
+    featured_value: int
+    off_banner_value: int
 
 
 @dataclass(frozen=True)
@@ -87,7 +92,8 @@ def _now() -> str:
 
 def _banner(row: sqlite3.Row) -> Banner:
     return Banner(row["id"], row["guild_id"], row["name"], row["featured"], row["featured_rate"],
-                  date.fromisoformat(row["ends_on"]), row["created_by"])
+                  date.fromisoformat(row["ends_on"]), row["created_by"], row["featured_value"],
+                  row["off_banner_value"])
 
 
 class Store:
@@ -102,6 +108,12 @@ class Store:
 
     def _upgrade(self) -> None:
         """Brings a database made by an older version of Fuku up to the current schema."""
+        banner_columns = {row["name"] for row in self._conn.execute("PRAGMA table_info(banners)")}
+        for column in ("featured_value", "off_banner_value"):
+            if column not in banner_columns:
+                # Banners from before ranking points didn't say, so their cards are worth none.
+                with self._conn:
+                    self._conn.execute(f"ALTER TABLE banners ADD COLUMN {column} INTEGER NOT NULL DEFAULT 0")
         columns = {row["name"] for row in self._conn.execute("PRAGMA table_info(pulls)")}
         if "off_banner" not in columns:
             # Reports from before this column didn't say, so they count as none.
@@ -117,16 +129,18 @@ class Store:
     # Banners
 
     def create_banner(self, guild_id: int, name: str, *, featured: str, featured_rate: float, ends_on: date,
-                      created_by: int) -> Banner:
+                      created_by: int, featured_value: int, off_banner_value: int) -> Banner:
         try:
             with self._conn:
                 cursor = self._conn.execute(
-                    "INSERT INTO banners (guild_id, name, featured, featured_rate, ends_on, created_by, created_at)"
-                    " VALUES (?, ?, ?, ?, ?, ?, ?)",
-                    (guild_id, name, featured, featured_rate, ends_on.isoformat(), created_by, _now()))
+                    "INSERT INTO banners (guild_id, name, featured, featured_rate, ends_on, created_by, created_at,"
+                    " featured_value, off_banner_value) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    (guild_id, name, featured, featured_rate, ends_on.isoformat(), created_by, _now(),
+                     featured_value, off_banner_value))
         except sqlite3.IntegrityError as error:
             raise BannerExists(name) from error
-        return Banner(cursor.lastrowid, guild_id, name, featured, featured_rate, ends_on, created_by)
+        return Banner(cursor.lastrowid, guild_id, name, featured, featured_rate, ends_on, created_by,
+                      featured_value, off_banner_value)
 
     def open_banners(self, guild_id: int, today: date) -> list[Banner]:
         rows = self._conn.execute("SELECT * FROM banners WHERE guild_id = ? AND ends_on >= ? ORDER BY ends_on, id",
@@ -136,6 +150,17 @@ class Store:
     def find_open_banner(self, guild_id: int, name: str, today: date) -> Optional[Banner]:
         row = self._conn.execute("SELECT * FROM banners WHERE guild_id = ? AND name = ? AND ends_on >= ?",
                                  (guild_id, name, today.isoformat())).fetchone()
+        return _banner(row) if row else None
+
+    def all_banners(self, guild_id: int) -> list[Banner]:
+        """Every banner of the server, open or finished, the latest-ending first."""
+        rows = self._conn.execute("SELECT * FROM banners WHERE guild_id = ? ORDER BY ends_on DESC, id DESC",
+                                  (guild_id,))
+        return [_banner(row) for row in rows]
+
+    def find_banner(self, guild_id: int, name: str) -> Optional[Banner]:
+        """The server's banner with that name, open or finished."""
+        row = self._conn.execute("SELECT * FROM banners WHERE guild_id = ? AND name = ?", (guild_id, name)).fetchone()
         return _banner(row) if row else None
 
     def get_banner(self, banner_id: int) -> Optional[Banner]:
@@ -192,3 +217,10 @@ class Store:
             " COALESCE(SUM(sr), 0) FROM pulls"
             " WHERE banner_id = ? AND user_id = ? AND status = 'approved'", (banner_id, user_id)).fetchone()
         return row[0], row[1], row[2], row[3]
+
+    def standings(self, banner_id: int) -> list[tuple[int, int, int, int]]:
+        """(user_id, featured, off_banner, sr) for everyone with approved pulls on the banner."""
+        rows = self._conn.execute(
+            "SELECT user_id, SUM(featured), SUM(off_banner), SUM(sr) FROM pulls"
+            " WHERE banner_id = ? AND status = 'approved' GROUP BY user_id", (banner_id,))
+        return [tuple(row) for row in rows]

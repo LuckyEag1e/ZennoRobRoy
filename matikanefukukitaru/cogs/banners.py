@@ -4,7 +4,7 @@ each report only counts once an approver presses Approve on it."""
 from __future__ import annotations
 
 from datetime import date, datetime, timezone
-from typing import Callable, Optional
+from typing import Callable, NamedTuple, Optional
 
 import discord
 from discord import app_commands
@@ -14,6 +14,8 @@ from store import AlreadyDecided, Banner, BannerExists, Store
 
 DEFAULT_FEATURED_RATE = 0.75  # percent
 MAX_PULLS_PER_REPORT = 1000
+MAX_CARD_VALUE = 1000  # ranking points
+RANKING_SIZE = 10
 
 
 def utc_today() -> date:
@@ -34,6 +36,28 @@ def describe_report(user_id: int, banner: Banner, pulls: int, featured: int, off
     times = "time" if pulls == 1 else "times"
     return (f"<@{user_id}> pulled **{pulls}** {times} on the **{banner.name}** banner: "
             f"{featured} featured, {off_banner} off-banner SSRs, {sr} SRs.")
+
+
+class Standing(NamedTuple):
+    user_id: int
+    points: int
+    featured: int
+    off_banner: int
+    sr: int
+
+
+def rank(banner: Banner, standings) -> list[tuple[int, Standing]]:
+    """(place, standing), most points first; a tie on points goes to whoever pulled more SRs, and a tie on
+    both shares the place (1, 1, 3)."""
+    scored = sorted((Standing(user_id, featured * banner.featured_value + off_banner * banner.off_banner_value,
+                              featured, off_banner, sr)
+                     for user_id, featured, off_banner, sr in standings),
+                    key=lambda standing: (-standing.points, -standing.sr))
+    ranked = []
+    for index, standing in enumerate(scored):
+        tied = index > 0 and (standing.points, standing.sr) == (scored[index - 1].points, scored[index - 1].sr)
+        ranked.append((ranked[-1][0] if tied else index + 1, standing))
+    return ranked
 
 
 class PullDecisionButton(discord.ui.DynamicItem[discord.ui.Button],
@@ -82,8 +106,12 @@ class BannerCog(commands.Cog):
     @app_commands.guild_only()
     @app_commands.describe(name="What members pick in /gacha join", featured="The featured character or card",
                            end_date="Last day of the banner, YYYY-MM-DD (UTC)",
+                           featured_value="Ranking points for each featured card pulled",
+                           off_banner_value="Ranking points for each off-banner SSR pulled",
                            featured_rate="Chance of the featured pull, in percent (default 0.75)")
     async def create_banner(self, interaction: discord.Interaction, name: str, featured: str, end_date: str,
+                            featured_value: app_commands.Range[int, 0, MAX_CARD_VALUE],
+                            off_banner_value: app_commands.Range[int, 0, MAX_CARD_VALUE],
                             featured_rate: float = DEFAULT_FEATURED_RATE) -> None:
         if not self._is_approver(interaction):
             await interaction.response.send_message("Only admins can create banners.", ephemeral=True)
@@ -105,13 +133,16 @@ class BannerCog(commands.Cog):
         try:
             banner = self.store.create_banner(interaction.guild_id, name, featured=featured.strip(),
                                               featured_rate=featured_rate, ends_on=ends_on,
-                                              created_by=interaction.user.id)
+                                              created_by=interaction.user.id, featured_value=featured_value,
+                                              off_banner_value=off_banner_value)
         except BannerExists:
             await interaction.response.send_message(f"There's already a banner called **{name}**.", ephemeral=True)
             return
         await interaction.response.send_message(
             f"🔮 New banner: **{banner.name}** ✨\n"
             f"✨ Featured: **{banner.featured}** at {banner.featured_rate:g}%\n"
+            f"🏆 Ranking: {banner.featured_value} points per featured card, "
+            f"{banner.off_banner_value} points per off-banner SSR (SRs break ties)\n"
             f"Open until the end of {banner.ends_on.isoformat()} (UTC)\n"
             f"🔮 Use `/gacha join` to take part, then `/pulled` to report your pulls.")
 
@@ -158,6 +189,29 @@ class BannerCog(commands.Cog):
         await interaction.response.send_message(
             describe_report(interaction.user.id, found, pulls, featured, off_banner, sr) + "\n🔮 Waiting for an approver.",
             view=decision_view(pull_id))
+
+    @app_commands.command(name="gacha_ranking", description="The top performers on a gacha banner")
+    @app_commands.guild_only()
+    @app_commands.describe(banner="The banner to rank, open or finished")
+    async def gacha_ranking(self, interaction: discord.Interaction, banner: str) -> None:
+        found = self.store.find_banner(interaction.guild_id, banner)
+        if found is None:
+            await interaction.response.send_message(f"There's no banner called **{banner}**.", ephemeral=True)
+            return
+        ranked = rank(found, self.store.standings(found.id))[:RANKING_SIZE]
+        if not ranked:
+            text = f"🔮 No approved pulls on **{found.name}** yet."
+        else:
+            lines = [f"{place}. <@{s.user_id}>: **{s.points} points** "
+                     f"({s.featured} featured, {s.off_banner} off-banner SSRs, {s.sr} SRs)" for place, s in ranked]
+            text = f"🏆 Top performers on **{found.name}** ✨\n" + "\n".join(lines)
+        await interaction.response.send_message(text, allowed_mentions=discord.AllowedMentions.none())
+
+    @gacha_ranking.autocomplete("banner")
+    async def ranking_banner_autocomplete(self, interaction: discord.Interaction, current: str):
+        typed = current.lower()
+        return [app_commands.Choice(name=banner.name, value=banner.name)
+                for banner in self.store.all_banners(interaction.guild_id) if typed in banner.name.lower()][:25]
 
     @join.autocomplete("banner")
     @pulled.autocomplete("banner")
