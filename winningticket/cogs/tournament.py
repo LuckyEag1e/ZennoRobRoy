@@ -12,6 +12,7 @@ from discord.ext import commands, tasks
 import db
 import lobby_flow
 from common import (
+    in_view,
     load_bracket_embed,
     refuse_taken_name,
     requires_manage_server,
@@ -24,10 +25,6 @@ from embeds import render_final_results_embed, render_leaderboard_embed
 from labels import BOT_EMOJI, SETTLED_BEFORE_LOCK
 from posting import MATCH_SLOTS_HELP, match_slots_problem
 
-
-# A live post further up the channel than this many messages has scrolled out of view,
-# so asking for it posts a fresh one instead of pointing at it.
-LIVE_POST_IN_VIEW = 5
 
 log = logging.getLogger("winningticket")
 
@@ -190,13 +187,7 @@ class TournamentCog(commands.Cog):
     async def _in_view(channel, live: sqlite3.Row) -> bool:
         if channel is None or channel.id != live["channel_id"]:
             return False
-        try:
-            async for message in channel.history(limit=LIVE_POST_IN_VIEW):
-                if message.id == live["message_id"]:
-                    return True
-        except discord.HTTPException:
-            pass  # e.g. no permission to read history; a fresh post is the safe answer
-        return False
+        return await in_view(channel, live["message_id"])
 
     @staticmethod
     async def _resolve_for_next_status(interaction: discord.Interaction, conn: sqlite3.Connection,

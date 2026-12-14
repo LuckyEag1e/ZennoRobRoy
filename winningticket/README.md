@@ -69,6 +69,12 @@ Admin:
   meets the main bracket's in the grand final and has to beat them twice, so if they win
   the first grand final, a reset decides it. Double elimination takes up to 20 entrants.
   A CSV tournament is always single elimination.
+
+  The sign-ups announcement can scroll out of sight in a busy channel. To keep it findable,
+  set `SIGNUPS_REPOST_AT` (24-hour time, like `08:00`) and `SIGNUPS_REPOST_TIMEZONE` (like
+  `America/New_York`) in `.env`. Once a day at that time, an open sign-ups announcement
+  that's more than 5 messages up its channel is posted again at the bottom and the old one
+  deleted. Leave both out to keep announcements where they were posted.
 - `/registration add tournament:<name> [user:<member>] [name:<text>]`: sign up a member
   for them (by name only, unless they've agreed to link their data), or an entrant with no
   Discord account. `/registration remove` withdraws anyone. A member can't sign up under

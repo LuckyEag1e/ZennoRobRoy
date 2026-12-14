@@ -33,7 +33,8 @@ from sim.actors import (
     Player,
     guessed_winner,
 )
-from cogs.tournament import LIVE_POST_IN_VIEW, render_live_post
+from cogs.tournament import render_live_post
+from common import POST_IN_VIEW
 from sim.discord_fakes import FakeAttachment, FakeCategory
 from sim.harness import GUILD_ID, Simulation
 from sim.lobby_event import LobbyEventRun
@@ -423,7 +424,7 @@ class TournamentRun:
 
         def showing(window: list) -> list[int]:
             visible = [m.id for m in window[::-1] if m.public and m.id not in reply.deleted_before_answer]
-            return visible[:LIVE_POST_IN_VIEW]
+            return visible[:POST_IN_VIEW]
 
         in_view = set(showing(messages[:reply.messages_before])) | set(showing(messages[:reply_index]))
         if message_id not in in_view:

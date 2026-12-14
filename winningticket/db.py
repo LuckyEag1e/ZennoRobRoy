@@ -90,6 +90,9 @@ CREATE TABLE IF NOT EXISTS {table_name} (
     registration_closes_at TEXT,
     -- The sign-ups announcement, edited once sign-ups close so its countdown stops.
     announcement_message_id INTEGER,
+    -- The day (in SIGNUPS_REPOST_TIMEZONE) the announcement was last checked for its daily
+    -- move to the bottom of its channel, so a restart doesn't move it twice.
+    announcement_reposted_on TEXT,
     seeding_mode TEXT NOT NULL CHECK (seeding_mode IN ({_SEEDING_SQL_LIST})) DEFAULT 'random',
     format      TEXT NOT NULL CHECK (format IN ({_FORMAT_SQL_LIST})) DEFAULT 'single_elim',
     -- How many matches the bot calls at once, or NULL if it doesn't coordinate them.
@@ -422,6 +425,7 @@ def init_db(conn: sqlite3.Connection) -> None:
         _add_column_if_missing(conn, "teams", "withdrawn_by", "INTEGER")
         _add_column_if_missing(conn, "teams", "withdrawn_at", "TEXT")
         _add_column_if_missing(conn, "match_results", "walkover", "INTEGER NOT NULL DEFAULT 0")
+        _add_column_if_missing(conn, "tournaments", "announcement_reposted_on", "TEXT")
         _move_report_posts(conn)
         conn.execute("DROP TABLE IF EXISTS lobby_reports")  # older databases' 5v5 reports; nothing reads it
     conn.commit()
@@ -658,6 +662,20 @@ def set_tournament_status(conn: sqlite3.Connection, tournament_id: int, status: 
 def set_announcement_message(conn: sqlite3.Connection, tournament_id: int, message_id: int) -> None:
     conn.execute("UPDATE tournaments SET announcement_message_id = ? WHERE id = ?", (message_id, tournament_id))
     conn.commit()
+
+
+def get_signups_to_repost(conn: sqlite3.Connection, day: str) -> list[sqlite3.Row]:
+    """Tournaments in registration whose sign-ups announcement hasn't had its daily check on `day`."""
+    return conn.execute(
+        """SELECT * FROM tournaments WHERE status = 'registration' AND announcement_message_id IS NOT NULL
+           AND announcement_reposted_on IS NOT ?""",
+        (day,),
+    ).fetchall()
+
+
+def mark_signups_reposted(conn: sqlite3.Connection, tournament_id: int, day: str) -> None:
+    with conn:
+        conn.execute("UPDATE tournaments SET announcement_reposted_on = ? WHERE id = ?", (day, tournament_id))
 
 
 def claim_registration_close(conn: sqlite3.Connection, tournament_id: int) -> bool:
