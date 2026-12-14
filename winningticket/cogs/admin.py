@@ -39,7 +39,7 @@ from common import (
     withdrawn_entrant_autocomplete,
 )
 from embeds import EMBED_DESCRIPTION_LIMIT, mention
-from labels import ban_lines, dropped_results_note, feedback_page, join_within, reinstated_line, team_label
+from labels import ban_lines, dropped_results_note, feedback_page, join_within, reinstated_line, round_name, team_label
 from lobby_posting import refresh_signups, sync_posts
 from posting import MATCH_SLOTS_HELP, match_slots_problem
 
@@ -279,7 +279,7 @@ class AdminCog(commands.Cog):
                         await confirm_interaction.response.edit_message(content=refusal, view=None)
                         return
                     await confirm_interaction.response.edit_message(
-                        content=f"✅ Set Round {match.played_round} winner to **{winner_label}**.{dropped_results_note(dropped)}",
+                        content=f"✅ Set the {round_name(match)} winner to **{winner_label}**.{dropped_results_note(dropped)}",
                         view=None,
                     )
                     await _announce_or_say(confirm_interaction, match.id, text)
@@ -303,7 +303,7 @@ class AdminCog(commands.Cog):
                     await record(winner_interaction)
 
             await pick_interaction.response.edit_message(
-                content=f"Round {match.played_round}: **{team_label(session.teams_by_id, team_a)}** vs "
+                content=f"{round_name(match)}: **{team_label(session.teams_by_id, team_a)}** vs "
                         f"**{team_label(session.teams_by_id, team_b)}** — force winner to:",
                 view=WinnerPicker(team_a, team_b, session.teams_by_id, choose),
             )
@@ -379,7 +379,7 @@ class AdminCog(commands.Cog):
         )
 
     async def _find_entrant(self, interaction: discord.Interaction, conn, tournament: str, entrant: str,
-                            allowed_statuses: tuple[str, ...], formats: tuple[str, ...] = ("single_elim",),
+                            allowed_statuses: tuple[str, ...], formats: tuple[str, ...] = db.BRACKET_FORMATS,
                             ) -> tuple[sqlite3.Row, sqlite3.Row] | None:
         """The tournament and entrant named, if the tournament's status is one of
         `allowed_statuses`, or None after saying why not."""

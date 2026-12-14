@@ -30,7 +30,8 @@ from common import (
     with_custom_emojis,
 )
 from embeds import EMBED_DESCRIPTION_LIMIT, mention
-from labels import CONSENT_NOTICE, OPTED_OUT_NOTE, draw_description, entrant_lines, join_within, name_held_message
+from labels import (CONSENT_NOTICE, FORMAT_NAMES, OPTED_OUT_NOTE, draw_description, entrant_lines, join_within,
+                    name_held_message)
 from lobby_flow import split_label
 from lobby_posting import SIGNUP_BUTTONS, CaptainChoice, event_view, leave_event, refresh_signups, start_signup, sync_posts
 from posting import MATCH_SLOTS_HELP, match_slots_problem
@@ -50,6 +51,8 @@ log = logging.getLogger("winningticket")
 # explains them.
 SEEDING_CHOICES = [app_commands.Choice(name=mode, value=mode) for mode in db.SEEDING_MODES]
 SEEDING_OPTION_HELP = "standard (default): top seeds play the lowest. slide: top seeds play mid-ranked. random: no seeds"
+FORMAT_CHOICES = [app_commands.Choice(name=FORMAT_NAMES[fmt], value=fmt) for fmt in db.BRACKET_FORMATS]
+FORMAT_OPTION_HELP = "Single elimination (default): out after one loss. Double elimination: out after two"
 SPREAD_NAMES = {"tier": "by skill tier", "balanced": "balanced", "random": "random"}
 SPREAD_CHOICES = [app_commands.Choice(name=name, value=value) for value, name in SPREAD_NAMES.items()]
 SPREAD_OPTION_HELP = ("5v5: tier puts the strongest together, balanced (default) mixes every lobby, random draws them; "
@@ -324,13 +327,16 @@ class RegistrationCog(commands.Cog):
         closes_in_hours="Close sign-ups automatically after this many hours (leave blank to close by hand)",
         seeding=SEEDING_OPTION_HELP,
         match_slots=MATCH_SLOTS_HELP,
+        format=FORMAT_OPTION_HELP,
     )
-    @app_commands.choices(seeding=SEEDING_CHOICES)
+    @app_commands.choices(seeding=SEEDING_CHOICES, format=FORMAT_CHOICES)
     @requires_manage_server
     async def open_signups(self, interaction: discord.Interaction, name: str,
                    closes_in_hours: app_commands.Range[float, MIN_CLOSES_IN_HOURS, MAX_CLOSES_IN_HOURS] | None = None,
-                   seeding: str = "standard", match_slots: app_commands.Range[int, 1] | None = None) -> None:
-        await self._open(interaction, name, closes_in_hours, seeding=seeding, match_slots=match_slots)
+                   seeding: str = "standard", match_slots: app_commands.Range[int, 1] | None = None,
+                   format: str = "single_elim") -> None:
+        await self._open(interaction, name, closes_in_hours, seeding=seeding, match_slots=match_slots,
+                         bracket_format=format)
 
     @group.command(name="open5v5", description="Create a 5v5 event, played on the drafter site, that players sign up for")
     @app_commands.describe(
@@ -349,12 +355,14 @@ class RegistrationCog(commands.Cog):
 
     async def _open(self, interaction: discord.Interaction, name: str, closes_in_hours: float | None,
                     seeding: str = "standard", match_slots: int | None = None,
-                    starts_in_hours: float | None = None, spread: str | None = None) -> None:
-        """Open sign-ups: a 5v5 event when `starts_in_hours` is given, a bracket otherwise."""
+                    starts_in_hours: float | None = None, spread: str | None = None,
+                    bracket_format: str = "single_elim") -> None:
+        """Open sign-ups: a 5v5 event when `starts_in_hours` is given, a bracket in
+        `bracket_format` otherwise."""
         now = datetime.now(timezone.utc)
         closes_at = now + timedelta(hours=closes_in_hours) if closes_in_hours is not None else None
         five_v_five = starts_in_hours is not None
-        format = "lobbies" if five_v_five else "single_elim"
+        format = "lobbies" if five_v_five else bracket_format
         starts_at = now + timedelta(hours=starts_in_hours) if five_v_five else None
         if five_v_five and closes_at is not None and closes_at >= starts_at:
             await interaction.response.send_message(

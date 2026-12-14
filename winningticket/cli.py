@@ -31,15 +31,13 @@ from bracket import (
     Match,
     bracket_order,
     compute_leaderboard,
-    is_bye,
-    matches_in_round,
     matches_with_both_teams,
+    next_match_to_pick,
     pick_distribution,
     ranked_places,
     resolvable_matches,
     resolve_all_slots,
     resolve_slot,
-    rounds,
 )
 from bracket_changes import (
     REINSTATABLE_STATUSES,
@@ -68,6 +66,8 @@ from labels import (
     entrant_lines,
     feedback_page,
     history_line,
+    pick_step_title,
+    round_name,
     matchup_label,
     name_held_message,
     name_taken_message,
@@ -351,7 +351,7 @@ class WinningTicketCLI(cmd.Cmd):
             db.set_tournament_status(self.conn, tournament["id"], "concluded")
             print(f"\n'{name}' concluded. Its results count toward balancing future 5v5 teams, and 'history' lists it.")
             return
-        if not db.final_decided(self.conn, tournament["id"]):
+        if not db.is_complete(self.conn, tournament["id"]):
             print(f"'{name}' has no result for its final yet, so it can't be concluded.")
             return
         result, teams_by_id, scores = db.load_final_results(self.conn, tournament["id"])
@@ -430,12 +430,17 @@ class WinningTicketCLI(cmd.Cmd):
     # -- registration --------------------------------------------------------
 
     def do_regopen(self, arg: str) -> None:
-        "Create a bracket tournament that takes sign-ups, closing automatically after --closes-in hours if given: regopen <name> [--closes-in HOURS] [--seeding standard|slide|random] [--match-slots N]"
+        "Create a bracket tournament that takes sign-ups, closing automatically after --closes-in hours if given: regopen <name> [--closes-in HOURS] [--seeding standard|slide|random] [--match-slots N] [--format single_elim|double_elim]"
         rest, seeding = take_option(arg, "--seeding")
         rest, slots = take_option(rest, "--match-slots")
+        rest, bracket_format = take_option(rest, "--format")
         name, closes_at = self._take_closes_in(rest)
         if not name:
-            print("usage: regopen <name> [--closes-in HOURS] [--seeding standard|slide|random] [--match-slots N]")
+            print("usage: regopen <name> [--closes-in HOURS] [--seeding standard|slide|random] [--match-slots N] "
+                  "[--format single_elim|double_elim]")
+            return
+        if bracket_format is not None and bracket_format not in db.BRACKET_FORMATS:
+            print(f"--format must be one of {', '.join(db.BRACKET_FORMATS)}")
             return
         match_slots = parse_match_slots(slots)
         if closes_at is False or not check_seeding(seeding) or match_slots is False or not self._match_slots_fit(match_slots):
@@ -444,7 +449,7 @@ class WinningTicketCLI(cmd.Cmd):
             return
         tournament_id = db.open_registration(self.conn, GUILD_ID, name, self.user_id, None,
                                              db.to_db_time(closes_at) if closes_at is not None else None,
-                                             seeding or "standard")
+                                             seeding or "standard", bracket_format or "single_elim")
         db.set_match_slots(self.conn, tournament_id, match_slots)
         self._report_opened(name, closes_at)
 
@@ -699,20 +704,16 @@ class WinningTicketCLI(cmd.Cmd):
         matches_by_id, feeders, teams_by_id = db.load_bracket(self.conn, tournament["id"])
 
         picks: dict[int, int] = {}
-        for round_num in rounds(matches_by_id):
-            decision_matches = [m for m in matches_in_round(matches_by_id, round_num) if not is_bye(m)]
-            for i, match in enumerate(decision_matches, start=1):
-                team_a, team_b = resolve_slot(match, matches_by_id, picks.get, feeders)
-                a_label = team_label(teams_by_id, team_a)
-                b_label = team_label(teams_by_id, team_b)
-                while True:
-                    choice = input(
-                        f"Round {round_num} match {i}/{len(decision_matches)}: [1] {a_label}  [2] {b_label}  > "
-                    ).strip()
-                    if choice in ("1", "2"):
-                        picks[match.id] = team_a if choice == "1" else team_b
-                        break
-                    print("Enter 1 or 2.")
+        while (match := next_match_to_pick(matches_by_id, picks, feeders)) is not None:
+            team_a, team_b = resolve_slot(match, matches_by_id, picks.get, feeders)
+            a_label = team_label(teams_by_id, team_a)
+            b_label = team_label(teams_by_id, team_b)
+            while True:
+                choice = input(f"{pick_step_title(match, matches_by_id)}: [1] {a_label}  [2] {b_label}  > ").strip()
+                if choice in ("1", "2"):
+                    picks[match.id] = team_a if choice == "1" else team_b
+                    break
+                print("Enter 1 or 2.")
 
         print("\nYour bracket:")
         for line in pick_review_lines(matches_by_id, picks, teams_by_id):
@@ -735,7 +736,8 @@ class WinningTicketCLI(cmd.Cmd):
             return
         matches_by_id, feeders, teams_by_id = db.load_bracket(self.conn, tournament["id"])
         results_by_match = db.get_outcomes(self.conn, tournament["id"]).played
-        score = compute_leaderboard(matches_by_id, results_by_match, {self.user_id: picks})[0]
+        points = db.tournament_format(self.conn, tournament["id"]).points
+        score = compute_leaderboard(matches_by_id, results_by_match, {self.user_id: picks}, points)[0]
 
         slots = resolve_all_slots(matches_by_id, picks.get, feeders)
         print(render_tree(
@@ -767,7 +769,7 @@ class WinningTicketCLI(cmd.Cmd):
             return
         teams_by_id = db.get_teams(self.conn, tournament["id"])
         team_a, team_b = found.teams
-        prompt = f"Round {found.match.played_round}: [1] {team_label(teams_by_id, team_a)}  [2] {team_label(teams_by_id, team_b)}"
+        prompt = f"{round_name(found.match)}: [1] {team_label(teams_by_id, team_a)}  [2] {team_label(teams_by_id, team_b)}"
         if found.vote is not None:
             prompt += f"  [t] take back your side's vote for {team_label(teams_by_id, found.vote['winner_team_id'])}"
         choice = input(prompt + "  > ").strip().lower()
@@ -1433,7 +1435,7 @@ class WinningTicketCLI(cmd.Cmd):
 
     # -- shared helpers ---------------------------------------------------------
 
-    def _require_next_status(self, name: str, new_status: str, formats: tuple[str, ...] = ("single_elim",)):
+    def _require_next_status(self, name: str, new_status: str, formats: tuple[str, ...] = db.BRACKET_FORMATS):
         """The tournament, if it's at the step just before `new_status`; otherwise None."""
         tournament = self._require_tournament(name, formats=formats)
         if tournament is None:
@@ -1462,7 +1464,7 @@ class WinningTicketCLI(cmd.Cmd):
             return None
         return tournament
 
-    def _require_tournament(self, name: str, needs_bracket: bool = True, formats: tuple[str, ...] = ("single_elim",)):
+    def _require_tournament(self, name: str, needs_bracket: bool = True, formats: tuple[str, ...] = db.BRACKET_FORMATS):
         """The tournament, or None after saying why not. One still taking sign-ups has no
         bracket yet, so it doesn't count unless needs_bracket=False, and one whose format
         isn't in `formats` doesn't either (bracket commands are the default)."""
@@ -1496,7 +1498,7 @@ class WinningTicketCLI(cmd.Cmd):
         return tournament
 
     def _require_entrant(self, name: str, entrant: str, allowed_statuses: tuple[str, ...],
-                         formats: tuple[str, ...] = ("single_elim",)):
+                         formats: tuple[str, ...] = db.BRACKET_FORMATS):
         """(tournament, entrant) if the tournament's status is one of `allowed_statuses`, else None after saying why."""
         tournament = self._require_tournament(name, formats=formats)
         if tournament is None:

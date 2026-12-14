@@ -1,4 +1,5 @@
 import asyncio
+import io
 import os
 import random
 import sys
@@ -26,3 +27,15 @@ def test_a_run_leaves_the_db_path_and_random_module_as_it_found_them():
     asyncio.run(run_scenario(SCENARIOS["smooth"], seed=0))
     assert db.DB_PATH == path_before
     assert random.random() == expected
+
+
+def test_a_live_run_prints_every_transcript_line_as_it_happens():
+    live = io.StringIO()
+    # chaos has steps running at the same time, so their lines interleave.
+    sim = asyncio.run(run_scenario(SCENARIOS["chaos"], seed=0, live=live))
+    printed = live.getvalue().splitlines()
+    # Each step's first line prints when it starts, and again before the rest of its lines
+    # when other steps printed in between, so every line is there in order, some twice.
+    remaining = iter(printed)
+    assert all(any(line == shown for shown in remaining) for line in sim.transcript)
+    assert printed[0] == sim.transcript[0]

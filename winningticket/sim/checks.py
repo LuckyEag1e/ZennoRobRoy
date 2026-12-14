@@ -10,9 +10,10 @@ import discord
 
 import coordination
 import db
+import formats
 import lobbies
 import lobby_db
-from bracket import final_match, resolve_all_slots
+from bracket import resolve_all_slots
 from sim.discord_fakes import FakeMessage
 
 # Discord's limits, past which it rejects a message outright.
@@ -180,24 +181,24 @@ def database_problems(conn: sqlite3.Connection, guild_id: int) -> list[str]:
             problems.append(f"'{name}' is {status} but has no bracket")
             continue
         finals = [m for m in matches_by_id.values() if m.feeds_into_match_id is None]
-        if len(finals) != 1:
+        if tournament["format"] == "single_elim" and len(finals) != 1:
             problems.append(f"'{name}' has {len(finals)} matches with nothing after them (expected one final)")
             continue
         outcomes = db.get_outcomes(conn, tournament["id"])
         if outcomes.stale:
             problems.append(f"'{name}' has results or skips that no longer fit the bracket: {outcomes.stale}")
-        final_decided = final_match(matches_by_id).id in outcomes.decided
+        complete = formats.get(tournament["format"]).is_complete(matches_by_id, outcomes)
         if status in ("setup", "predictions_open") and outcomes.played:
             problems.append(f"'{name}' is {status} but already has {len(outcomes.played)} results")
-        if status in ("completed", "concluded") and not final_decided:
-            problems.append(f"'{name}' is {status} but its final has no result")
+        if status in ("completed", "concluded") and not complete:
+            problems.append(f"'{name}' is {status} but not every match it needs is decided")
         voted = {row["match_id"] for row in conn.execute(
             "SELECT r.match_id FROM result_reports r JOIN matches m ON m.id = r.match_id WHERE m.tournament_id = ?",
             (tournament["id"],))}
         if voted & outcomes.decided:
             problems.append(f"'{name}' still has players' votes on decided matches: {sorted(voted & outcomes.decided)}")
-        if status == "in_progress" and final_decided:
-            problems.append(f"'{name}' has a decided final but is still in_progress")
+        if status == "in_progress" and complete:
+            problems.append(f"'{name}' has every match it needs decided but is still in_progress")
         problems += _call_problems(conn, tournament, outcomes)
     problems += _room_problems(conn, guild_id)
     for row in conn.execute("SELECT id FROM feedback WHERE trim(message) = ''"):

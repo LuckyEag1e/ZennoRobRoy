@@ -9,6 +9,7 @@ import pytest
 import db
 from bracket import bracket_order
 from csv_import import import_tournament, parse_csv
+from tournament_builder import close_registration
 
 BRACKET_CSV = "team_a,team_b\nA,B\nC,D\n"
 
@@ -99,12 +100,22 @@ def test_migration_keeps_the_id_counter(tmp_path):
     conn.close()
 
 
+def _with_old_tournaments_table(conn):
+    """Put the old tournaments table back in place of the current one, keeping its rows."""
+    conn.commit()
+    conn.execute("PRAGMA foreign_keys = OFF")
+    db._rebuild_table(conn, "tournaments", lambda name: OLD_TOURNAMENTS_TABLE.replace("tournaments", name))
+    conn.execute("PRAGMA user_version = 1")
+    conn.commit()
+    conn.execute("PRAGMA foreign_keys = ON")
+
+
 def test_old_database_is_migrated_without_losing_data(tmp_path):
     path = tmp_path / "old.db"
     conn = db.get_connection(path)
-    # The current SCHEMA leaves an existing tournaments table alone, so this builds an old database.
-    conn.executescript(OLD_TOURNAMENTS_TABLE + db.SCHEMA)
+    db.init_db(conn)
     tournament_id = _completed_tournament(conn)
+    _with_old_tournaments_table(conn)
 
     db.init_db(conn)
     db.set_tournament_status(conn, tournament_id, "concluded")
@@ -118,6 +129,56 @@ def test_old_database_is_migrated_without_losing_data(tmp_path):
     assert conn.execute("PRAGMA foreign_key_check").fetchall() == []
     db.delete_tournament(conn, tournament_id)
     assert db.get_teams(conn, tournament_id) == {}
+    conn.close()
+
+
+# The matches table as databases before schema version 10 have it.
+VERSION_9_MATCHES_TABLE = """
+CREATE TABLE matches (
+    id                  INTEGER PRIMARY KEY AUTOINCREMENT,
+    tournament_id       INTEGER NOT NULL REFERENCES tournaments(id) ON DELETE CASCADE,
+    round               INTEGER NOT NULL,
+    slot_index          INTEGER NOT NULL,
+    team_a_id           INTEGER REFERENCES teams(id),
+    team_b_id           INTEGER REFERENCES teams(id),
+    feeds_into_match_id INTEGER REFERENCES matches(id),
+    feeds_into_side     TEXT CHECK (feeds_into_side IN ('A','B')),
+    UNIQUE (tournament_id, round, slot_index)
+);
+"""
+
+
+def test_version_9_matches_keep_their_tree_and_results(tmp_path):
+    path = tmp_path / "v9.db"
+    conn = db.get_connection(path)
+    db.init_db(conn)
+    tournament_id = _completed_tournament(conn)
+    before = {m.id: (m.round, m.slot_index, m.team_a_id, m.team_b_id, m.feeds_into_match_id, m.feeds_into_side)
+              for m in db.get_matches(conn, tournament_id).values()}
+    conn.commit()
+    conn.execute("PRAGMA foreign_keys = OFF")
+    db._rebuild_table(conn, "matches", lambda name: VERSION_9_MATCHES_TABLE.replace("TABLE matches", f"TABLE {name}"))
+    conn.execute("PRAGMA user_version = 9")
+    conn.commit()
+    conn.execute("PRAGMA foreign_keys = ON")
+
+    db.init_db(conn)
+    assert conn.execute("PRAGMA user_version").fetchone()[0] == db.SCHEMA_VERSION
+    matches = db.get_matches(conn, tournament_id)
+    assert {m.id: (m.round, m.slot_index, m.team_a_id, m.team_b_id, m.feeds_into_match_id, m.feeds_into_side)
+            for m in matches.values()} == before
+    assert {m.bracket for m in matches.values()} == {"W"}
+    assert len(db.get_results(conn, tournament_id)) == 3
+    assert conn.execute("PRAGMA foreign_key_check").fetchall() == []
+    # A new tournament's matches don't reuse the ids of the old ones.
+    newer_id = _completed_tournament(conn, "Later")
+    assert min(db.get_matches(conn, newer_id)) > max(before)
+    # The rebuilt tables take the newer formats and brackets.
+    double = db.open_registration(conn, 1, "Double", 99, None, None, "random", "double_elim")
+    for name in ("A", "B", "C"):
+        db.register_entrant(conn, double, name, None)
+    close_registration(conn, double)
+    assert {m.bracket for m in db.get_matches(conn, double).values()} == {"W", "L", "GF"}
     conn.close()
 
 

@@ -13,8 +13,11 @@ from bracket import (
     bracket_order,
     byes_in_round,
     effective_winner,
+    is_bracket_reset,
+    is_bye,
     matches_in_round,
     next_opponent,
+    resolve_slot,
     rounds,
     top_places,
 )
@@ -57,9 +60,37 @@ def matchup_names(teams: tuple[Optional[int], Optional[int]], teams_by_id: dict)
     return " vs ".join(f"**{team_label(teams_by_id, team)}**" for team in teams)
 
 
+def round_name(match: Match, article: bool = False) -> str:
+    """What players call the round a match is in. The main bracket's rounds are numbered by
+    when they're played, and a double elimination's losers' bracket has rounds of its own.
+    `article` is for the middle of a sentence, where the grand finals need a "the"."""
+    if match.bracket == "L":
+        return f"Losers' Round {match.round}"
+    if match.bracket == "GF":
+        name = "Grand Final reset" if is_bracket_reset(match) else "Grand Final"
+        return f"the {name}" if article else name
+    return f"Round {match.played_round}"
+
+
+def round_tag(match: Match) -> str:
+    """round_name shortened for menus, where space is short: R2, L1, GF, GF2."""
+    if match.bracket == "L":
+        return f"L{match.round}"
+    if match.bracket == "GF":
+        return "GF2" if is_bracket_reset(match) else "GF"
+    return f"R{match.played_round}"
+
+
+def pick_step_title(match: Match, matches_by_id: dict[int, Match]) -> str:
+    """Where a match comes among the picks for its round, as the predict flow shows it."""
+    same_round = [m for m in sorted(matches_by_id.values(), key=bracket_order)
+                  if not is_bye(m) and round_name(m) == round_name(match)]
+    return f"{round_name(match)} — Match {same_round.index(match) + 1} of {len(same_round)}"
+
+
 def matchup_label(match: Match, slots: dict, teams_by_id: dict) -> str:
     team_a, team_b = slots[match.id]
-    return f"R{match.played_round}: {team_label(teams_by_id, team_a)} vs {team_label(teams_by_id, team_b)}"
+    return f"{round_tag(match)}: {team_label(teams_by_id, team_a)} vs {team_label(teams_by_id, team_b)}"
 
 
 def score_label(score: UserScore) -> str:
@@ -93,26 +124,39 @@ def dropped_results_note(dropped: list[int]) -> str:
 
 def advance_text(match: Match, winner: int, matches_by_id: dict[int, Match], feeders_by_target: dict,
                  outcomes: Outcomes, teams_by_id: dict, tournament_name: str) -> str:
-    """Where the winner of `match` goes next. Walkovers they've been given since are passed
-    over, so it names the game they really play next."""
+    """Where the winner of `match` goes next, and in double elimination where the loser
+    drops to. Walkovers the winner has been given since are passed over, so it names the
+    game they really play next."""
     walked_over = []
     current = match
     while current.feeds_into_match_id is not None:
         following = matches_by_id[current.feeds_into_match_id]
         if following.id not in outcomes.walkovers or outcomes.winners.get(following.id) != winner:
             break
-        walked_over.append(str(following.played_round))
+        walked_over.append(round_name(following, article=True))
         current = following
     name = f"**{team_label(teams_by_id, winner)}**"
     by_walkover = ""
     if walked_over:
-        by_walkover = (f" after a walkover in Round {walked_over[0]}" if len(walked_over) == 1
-                       else f" after walkovers in Rounds {', '.join(walked_over[:-1])} and {walked_over[-1]}")
-    if current.feeds_into_match_id is None:
+        by_walkover = (f" after a walkover in {walked_over[0]}" if len(walked_over) == 1
+                       else f" after walkovers in {', '.join(walked_over[:-1])} and {walked_over[-1]}")
+    following = matches_by_id.get(current.feeds_into_match_id)
+    if following is None or (is_bracket_reset(following) and following.id in outcomes.empty):
         return f"🏆 {name} is the champion of {tournament_name}{by_walkover}!"
-    opponent = next_opponent(current, feeders_by_target, outcomes.winners.get)
-    next_round = matches_by_id[current.feeds_into_match_id].played_round
-    return f"{name} advances to Round {next_round}{by_walkover} to face {team_label(teams_by_id, opponent)}."
+    opponent = next_opponent(current, matches_by_id, feeders_by_target, outcomes.winners.get)
+    advance = f"{name} advances to {round_name(following, article=True)}{by_walkover} to face {team_label(teams_by_id, opponent)}."
+    return advance + _drop_text(match, winner, matches_by_id, feeders_by_target, outcomes, teams_by_id)
+
+
+def _drop_text(match: Match, winner: int, matches_by_id: dict[int, Match], feeders_by_target: dict,
+               outcomes: Outcomes, teams_by_id: dict) -> str:
+    """Where a main-bracket game's loser drops to in double elimination, after a game they played."""
+    if match.bracket != "W" or match.loser_feeds_into_match_id is None or match.id in outcomes.walkovers:
+        return ""
+    team_a, team_b = resolve_slot(match, matches_by_id, outcomes.winners.get, feeders_by_target)
+    loser = team_b if winner == team_a else team_a
+    drops_to = round_name(matches_by_id[match.loser_feeds_into_match_id])
+    return f" **{team_label(teams_by_id, loser)}** drops to {drops_to}."
 
 
 def result_line(match: Match, winner: int, loser: int, teams_by_id: dict, advance: str,
@@ -120,7 +164,7 @@ def result_line(match: Match, winner: int, loser: int, teams_by_id: dict, advanc
     """The public announcement of a played game, with `advance` saying where the winner goes.
     `organizer` names the organizer who recorded it, when it wasn't the players."""
     by = f" (recorded by {organizer})" if organizer is not None else ""
-    return (f"📣 Round {match.played_round}: **{team_label(teams_by_id, winner)}** defeats "
+    return (f"📣 {round_name(match)}: **{team_label(teams_by_id, winner)}** defeats "
             f"**{team_label(teams_by_id, loser)}**{by}. {advance}")
 
 
@@ -128,13 +172,13 @@ def report_warning(match: Match, reporter: int, silent: str, deadline: datetime,
     """The public warning that one side claims a win the other hasn't answered. `silent`
     names the other side, by mention where it can, since they're the ones who need to answer."""
     reporter_name = team_label(teams_by_id, reporter)
-    return (f"⏳ Round {match.played_round}: **{reporter_name}** reports winning. {silent}, if that's wrong, "
+    return (f"⏳ {round_name(match)}: **{reporter_name}** reports winning. {silent}, if that's wrong, "
             f"use `/match report` by <t:{int(deadline.timestamp())}:R>. Otherwise the win goes to **{reporter_name}**.")
 
 
 def report_concession(match: Match, reporter: int, winner: int, deadline: datetime, teams_by_id: dict) -> str:
     """What a warning becomes when the side that claimed the win concedes instead."""
-    return (f"⏳ Round {match.played_round}: **{team_label(teams_by_id, reporter)}** reports that "
+    return (f"⏳ {round_name(match)}: **{team_label(teams_by_id, reporter)}** reports that "
             f"**{team_label(teams_by_id, winner)}** won. It's recorded <t:{int(deadline.timestamp())}:R> "
             f"unless **{team_label(teams_by_id, winner)}** reports otherwise.")
 
@@ -147,7 +191,7 @@ def report_waiting(match: Match, reporter: int, winner: int, other: int, due: da
         claim, otherwise = "reports winning", f"the win goes to **{team_label(teams_by_id, winner)}** {when}"
     else:
         claim, otherwise = f"reports that **{team_label(teams_by_id, winner)}** won", f"it's recorded {when}"
-    return (f"⏳ Round {match.played_round}: **{team_label(teams_by_id, reporter)}** {claim}. Waiting for "
+    return (f"⏳ {round_name(match)}: **{team_label(teams_by_id, reporter)}** {claim}. Waiting for "
             f"**{team_label(teams_by_id, other)}** to report, or {otherwise}.")
 
 
@@ -160,13 +204,13 @@ def match_call(match: Match, teams: tuple[int, int], ready: set[int], call_out: 
     names = matchup_names(teams, teams_by_id)
     ask = (f"{call_out}, you still need to press **Ready Up**" if reminder
            else f"{call_out}, press **Ready Up** when you're here to play")
-    return (f"🎮 Round {match.played_round}: {names} is up! {ask}. A side that isn't ready "
+    return (f"🎮 {round_name(match)}: {names} is up! {ask}. A side that isn't ready "
             f"<t:{int(deadline.timestamp())}:R> forfeits.\nReady: {status}")
 
 
 def match_waiting_for_room(match: Match, teams: tuple[int, int], teams_by_id: dict) -> str:
     names = matchup_names(teams, teams_by_id)
-    return f"🎮 Round {match.played_round}: {names} is ready. Waiting for a room to come free."
+    return f"🎮 {round_name(match)}: {names} is ready. Waiting for a room to come free."
 
 
 def match_playing(match: Match, teams: tuple[int, int], room: str, call_out: str, needs_organizer: bool,
@@ -175,30 +219,30 @@ def match_playing(match: Match, teams: tuple[int, int], room: str, call_out: str
     names = matchup_names(teams, teams_by_id)
     then = ("An organizer needs to watch it there and record the result." if needs_organizer
             else "When it's over, press **Report Result** below, or use `/match report`.")
-    return f"▶️ Round {match.played_round}: {names}. {call_out}, head to {room} and stream your match there. {then}"
+    return f"▶️ {round_name(match)}: {names}. {call_out}, head to {room} and stream your match there. {then}"
 
 
 def match_off(match: Match, teams: tuple[int, int], teams_by_id: dict) -> str:
     """What a call becomes when an earlier result changed who's in the match."""
     names = matchup_names(teams, teams_by_id)
-    return f"Round {match.played_round}: {names} is off, because an earlier result changed."
+    return f"{round_name(match)}: {names} is off, because an earlier result changed."
 
 
 def report_dispute(match: Match, teams: tuple[int, int], teams_by_id: dict) -> str:
     team_a, team_b = (team_label(teams_by_id, team) for team in teams)
-    return f"⚠️ Round {match.played_round}: **{team_a}** and **{team_b}** each report winning. An organizer will record the result."
+    return f"⚠️ {round_name(match)}: **{team_a}** and **{team_b}** each report winning. An organizer will record the result."
 
 
 def report_timed_out(match: Match, winner: int, loser: int, teams_by_id: dict, advance: str) -> str:
     """What a warning becomes once its deadline passes and the reporter is given the win."""
-    return (f"⏰ Round {match.played_round}: **{team_label(teams_by_id, loser)}** didn't report in time, so "
+    return (f"⏰ {round_name(match)}: **{team_label(teams_by_id, loser)}** didn't report in time, so "
             f"**{team_label(teams_by_id, winner)}** gets the win. {advance}")
 
 
 def report_withdrawn(match: Match, teams: tuple[int, int], teams_by_id: dict) -> str:
     """What a warning or dispute becomes once its votes are gone without a result, because
     they were taken back or an earlier result changed who's in the match."""
-    return f"Round {match.played_round}: the report on {matchup_names(teams, teams_by_id)} no longer stands."
+    return f"{round_name(match)}: the report on {matchup_names(teams, teams_by_id)} no longer stands."
 
 
 def walkover_lines(before: Outcomes, after: Outcomes, matches_by_id: dict[int, Match], feeders_by_target: dict,
@@ -218,13 +262,13 @@ def walkover_lines(before: Outcomes, after: Outcomes, matches_by_id: dict[int, M
 
 
 def walkover_line(match: Match, winner: int, teams_by_id: dict, advance: str) -> str:
-    return f"Round {match.played_round}: **{team_label(teams_by_id, winner)}** wins by walkover. {advance}"
+    return f"{round_name(match)}: **{team_label(teams_by_id, winner)}** wins by walkover. {advance}"
 
 
 def result_changed_line(match: Match, winner: int, loser: int, teams_by_id: dict, advance: str,
                         organizer: str) -> str:
     """The public line for an organizer replacing a match's result."""
-    return (f"✏️ {organizer} changed the Round {match.played_round} result: **{team_label(teams_by_id, winner)}** "
+    return (f"✏️ {organizer} changed the {round_name(match)} result: **{team_label(teams_by_id, winner)}** "
             f"defeats **{team_label(teams_by_id, loser)}**. {advance}")
 
 
@@ -233,7 +277,7 @@ def result_cleared_line(match: Match, teams: tuple[int, int], teams_by_id: dict,
     """The public line for an organizer clearing a match's result, or taking back calling it off."""
     names = matchup_names(teams, teams_by_id)
     undone = "took back calling off" if was_skipped else "cleared the result of"
-    return f"✏️ {organizer} {undone} Round {match.played_round}: {names}, so it's waiting to be played."
+    return f"✏️ {organizer} {undone} {round_name(match, article=True)}: {names}, so it's waiting to be played."
 
 
 def later_results_first(matchups: list[str]) -> str:
@@ -246,7 +290,7 @@ def called_off_line(match: Match, teams: tuple[int, int], teams_by_id: dict, org
     """`organizer` names the organizer who called it off, when it wasn't the players or the bracket."""
     names = matchup_names(teams, teams_by_id)
     by = f" by {organizer}" if organizer is not None else ""
-    return f"📣 Round {match.played_round}: {names} was called off{by} with no winner."
+    return f"📣 {round_name(match)}: {names} was called off{by} with no winner."
 
 
 def withdrawal_line(entrant_name: str, reason: str, tournament_name: str, organizer: str) -> str:
@@ -283,7 +327,8 @@ def pick_review_lines(matches_by_id: dict[int, Match], picks: dict[int, int], te
     lines = []
     for round_num in rounds(matches_by_id):
         for match in matches_in_round(matches_by_id, round_num):
-            lines.append(f"Round {round_num}: {team_label(teams_by_id, picks.get(match.id))}")
+            if match.id in picks:  # a grand final reset they don't expect has none
+                lines.append(f"{round_name(match)}: {team_label(teams_by_id, picks[match.id])}")
         for match in byes_in_round(matches_by_id, round_num):
             lines.append(f"Round {round_num}: {team_label(teams_by_id, effective_winner(match, picks.get))} (bye)")
     return lines
@@ -360,7 +405,7 @@ def opted_out_message(unlinked: int) -> str:
             f"account in each tournament's history.")
 
 
-FORMAT_NAMES = {"single_elim": "Single elimination", "lobbies": "5v5 lobbies"}
+FORMAT_NAMES = {"single_elim": "Single elimination", "double_elim": "Double elimination", "lobbies": "5v5 lobbies"}
 
 
 def wrong_format_message(tournament) -> str:
@@ -465,6 +510,8 @@ CURRENT_FEATURES = [
     "picks score more in later rounds, and a live leaderboard tracks everyone.",
     "**Sign-ups:** players register themselves, and the bracket is drawn automatically when "
     "sign-ups close. Organizers can still build a bracket from a CSV instead.",
+    "**Single or double elimination:** in double elimination, a first loss drops a player into "
+    "the losers' bracket, and its champion meets the main bracket's in the grand final.",
     "**Automatic seeding:** each player's Elo rating from past tournaments decides their "
     "seed, so the strongest players don't meet early. `/rating` shows yours.",
     "**Live results:** the bot can call matches into voice rooms as they free up. Players "
@@ -478,7 +525,7 @@ CURRENT_FEATURES = [
     "**Anonymous feedback** for the organizers.",
 ]
 PLANNED_FEATURES = [
-    "**More formats:** double elimination and round robin.",
+    "**More formats:** round robin, Swiss, and a round-robin or Swiss pool that seeds a bracket.",
     "**Team tournaments** with two or more players per entrant.",
 ]
 

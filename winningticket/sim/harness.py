@@ -13,7 +13,7 @@ from collections import Counter
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Optional
+from typing import Optional, TextIO
 
 # bot.py reads the token when imported. The simulation never connects, so any value does.
 os.environ.setdefault("DISCORD_BOT_TOKEN", "simulation")
@@ -123,11 +123,16 @@ class Simulation:
     _undo: list = field(default_factory=list)  # (module, attribute, original value) to put back in close()
     _seen_messages: set = field(default_factory=set)
     _log_watcher: Optional[logging.Handler] = None
+    # Where to print the transcript as it happens, so a run that hangs shows where it
+    # stopped. Each step's first line prints when it starts, and the rest when it ends.
+    live: Optional[TextIO] = None
+    _live_step: Optional[int] = None  # the step whose lines were printed last
 
     @classmethod
-    async def create(cls, db_path: Path) -> Simulation:
+    async def create(cls, db_path: Path, live: Optional[TextIO] = None) -> Simulation:
         """Load the bot's cogs against a new database at `db_path`. This points the db
-        module at it, and close() puts everything back."""
+        module at it, and close() puts everything back. `live` is where to print the
+        transcript as it happens, if anywhere."""
         undo = [(db, "DB_PATH", db.DB_PATH), (db, "record_result", db.record_result), (db, "call_match", db.call_match)]
         db.DB_PATH = db_path
         conn = db.get_connection()
@@ -146,7 +151,7 @@ class Simulation:
                     commands[command.qualified_name] = (command, cog)
         organizer_commands = {name for name, (command, _) in commands.items() if _organizer_only(command)}
 
-        sim = cls(fake_bot, None, fake_bot.cogs, commands, organizer_commands, _undo=undo)
+        sim = cls(fake_bot, None, fake_bot.cogs, commands, organizer_commands, _undo=undo, live=live)
         sim.channel = FakeChannel(sim._on_message, sim._network)
         fake_bot.channels[sim.channel.id] = sim.channel
         db.record_result = sim._checked_record_result(db.record_result)
@@ -187,7 +192,7 @@ class Simulation:
     async def narrate(self, text: str) -> None:
         """Note something an actor does that isn't a Discord action, in its place in the order."""
         await self._turn()
-        self.transcript.append(f"       ({text})")
+        self._write([f"       ({text})"])
 
     async def _turn(self) -> None:
         if self.crowd is not None and asyncio.current_task() in self.crowd.members:
@@ -264,10 +269,18 @@ class Simulation:
         return interaction
 
     async def choose(self, user: FakeUser, message: FakeMessage, value: str) -> Optional[FakeInteraction]:
-        """Pick `value` from the select menu on `message`."""
+        """Pick `value` from the select menu on `message`, pressing Next first while it's
+        on a later page of a menu that pages (common.MatchPicker)."""
         await self._turn()
-        menu = next((item for item in self._items(user, message) if isinstance(item, discord.ui.Select)), None)
-        if menu is None or value not in [option.value for option in menu.options]:
+        menu = self._select_menu(user, message)
+        while menu is not None and value not in [option.value for option in menu.options]:
+            next_page = next((item for item in self._items(user, message) if isinstance(item, discord.ui.Button)
+                              and item.label == "Next" and not item.disabled), None)
+            if next_page is None:
+                return None
+            await self.click(user, message, "Next")
+            menu = self._select_menu(user, message)
+        if menu is None:
             return None
         label = next(option.label for option in menu.options if option.value == value)
         self._begin(user, f"picks '{label}'")
@@ -276,6 +289,9 @@ class Simulation:
                                       data={"custom_id": menu.custom_id, "values": [value]})
         await self._dispatch(interaction, lambda: self._run_item(message.view, menu, interaction))
         return interaction
+
+    def _select_menu(self, user: FakeUser, message: FakeMessage) -> Optional[discord.ui.Select]:
+        return next((item for item in self._items(user, message) if isinstance(item, discord.ui.Select)), None)
 
     async def submit_form(self, user: FakeUser, modal: discord.ui.Modal, text: str) -> Optional[FakeInteraction]:
         """Type `text` into a one-field form and send it."""
@@ -387,16 +403,35 @@ class Simulation:
                     user.id if user is not None else None)
         step.lines.append(f"{step.number:4} {step.actor}: {action}")
         _current_step.set(step)
+        self._print_live(step.lines, step.number)
+
+    def _write(self, lines: list[str], step: Optional[Step] = None) -> None:
+        """Add lines to the transcript: a finished step's, or ones outside any step."""
+        self.transcript.extend(lines)
+        if step is None:
+            self._print_live(lines, None)
+        elif self._live_step == step.number:
+            self._print_live(lines[1:], step.number)  # its first line is already showing
+        else:
+            self._print_live(lines, step.number)  # other steps printed since it started
+
+    def _print_live(self, lines: list[str], step_number: Optional[int]) -> None:
+        if self.live is not None and lines:
+            print("\n".join(lines), file=self.live, flush=True)
+            self._live_step = step_number
 
     def _note(self, text: str) -> None:
         step = _current_step.get()
-        (step.lines if step is not None else self.transcript).append(f"       -> {text}")
+        if step is not None:
+            step.lines.append(f"       -> {text}")
+        else:
+            self._write([f"       -> {text}"])
 
     def _problem(self, problem: str) -> None:
         step = _current_step.get()
         if step is None:
             self.issues.append(Issue(self.step, "(simulation)", "", problem))
-            self.transcript.append(f"       !! {problem.splitlines()[0]}")
+            self._write([f"       !! {problem.splitlines()[0]}"])
             return
         self.issues.append(Issue(step.number, step.actor, step.action, problem))
         step.lines.append(f"       !! {problem.splitlines()[0]}")
@@ -429,7 +464,7 @@ class Simulation:
                 self._problem(problem)
         finally:
             conn.close()
-        self.transcript.extend(step.lines)
+        self._write(step.lines, step)
         _current_step.set(None)
 
     def _checked_record_result(self, record_result):

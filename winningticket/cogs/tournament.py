@@ -201,7 +201,7 @@ class TournamentCog(commands.Cog):
     @staticmethod
     async def _resolve_for_next_status(interaction: discord.Interaction, conn: sqlite3.Connection,
                                        name: str, new_status: str,
-                                       formats: tuple[str, ...] = ("single_elim",)) -> sqlite3.Row | None:
+                                       formats: tuple[str, ...] = db.BRACKET_FORMATS) -> sqlite3.Row | None:
         """Fetch a tournament that's at the step just before `new_status`, or reply with an
         error and return None."""
         tournament = await resolve_tournament(interaction, conn, name, formats=formats)
@@ -320,7 +320,7 @@ class TournamentCog(commands.Cog):
                     "\n".join([f"🏁 **{name}** is over! How each lobby went:"]
                               + lobby_flow.lobby_summary_lines(conn, tournament)))
                 db.set_tournament_status(conn, tournament["id"], "concluded")
-            elif not db.final_decided(conn, tournament["id"]):
+            elif not db.is_complete(conn, tournament["id"]):
                 await interaction.response.send_message(
                     f"**{name}**'s final has no result yet, so it can't be concluded. "
                     f"Record it with `/match result` first.",

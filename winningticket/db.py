@@ -7,19 +7,19 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable, NamedTuple, Optional
 
+import formats
 from bracket import (
     Match,
     MatchSpec,
     Outcomes,
+    SpecKey,
     Podium,
     UserScore,
     assign_played_rounds,
     build_feeder_index,
     compute_leaderboard,
-    final_match,
     later_matches,
     played_games,
-    podium,
     resolve_all_slots,
     resolve_slot,
     settle,
@@ -45,15 +45,20 @@ _STATUS_SQL_LIST = ", ".join(f"'{status}'" for status in STATUSES)
 # at random. seeding.seeded_pairs shows the difference.
 SEEDING_MODES = ("standard", "slide", "random")
 _SEEDING_SQL_LIST = ", ".join(f"'{mode}'" for mode in SEEDING_MODES)
-# A 5v5 event ("lobbies") has no bracket: its players are drawn into lobbies of two teams
-# instead (lobbies.py, lobby_db.py).
-FORMATS = ("single_elim", "lobbies")
+# The formats with matches are in formats.py. A 5v5 event ("lobbies") has no bracket: its
+# players are drawn into lobbies of two teams instead (lobbies.py, lobby_db.py).
+FORMATS = ("single_elim", "double_elim", "lobbies")
+BRACKET_FORMATS = ("single_elim", "double_elim")
 # Why an entrant stopped playing: they dropped out themselves, or an organizer withdrew or
 # disqualified them. Each has its own value, so it's always clear who decided.
 WITHDRAWAL_REASONS = ("dropped", "withdrawn", "disqualified")
 _WITHDRAWAL_SQL_LIST = ", ".join(f"'{reason}'" for reason in WITHDRAWAL_REASONS)
 _WITHDRAWN_DEFINITION = f"TEXT CHECK (withdrawn IN ({_WITHDRAWAL_SQL_LIST}))"
 _FORMAT_SQL_LIST = ", ".join(f"'{format}'" for format in FORMATS)
+# The parts of a tournament a match can be in (bracket.Match.bracket): the main bracket,
+# and in double elimination the losers' bracket and the grand finals.
+BRACKETS = ("W", "L", "GF")
+_BRACKET_SQL_LIST = ", ".join(f"'{bracket}'" for bracket in BRACKETS)
 
 
 def to_db_time(moment: datetime) -> str:
@@ -99,6 +104,33 @@ CREATE TABLE IF NOT EXISTS {table_name} (
 """
 
 
+def _matches_table_sql(table_name: str) -> str:
+    # References to matches name the table itself, so they still hold once a rebuilt copy
+    # takes its name.
+    return f"""
+CREATE TABLE IF NOT EXISTS {table_name} (
+    id                  INTEGER PRIMARY KEY AUTOINCREMENT,
+    tournament_id       INTEGER NOT NULL REFERENCES tournaments(id) ON DELETE CASCADE,
+    bracket             TEXT NOT NULL CHECK (bracket IN ({_BRACKET_SQL_LIST})) DEFAULT 'W',
+    round               INTEGER NOT NULL,
+    slot_index          INTEGER NOT NULL,
+    team_a_id           INTEGER REFERENCES teams(id),
+    team_b_id           INTEGER REFERENCES teams(id),
+    feeds_into_match_id INTEGER REFERENCES matches(id),
+    feeds_into_side     TEXT CHECK (feeds_into_side IN ('A','B')),
+    loser_feeds_into_match_id INTEGER REFERENCES matches(id),
+    loser_feeds_into_side     TEXT CHECK (loser_feeds_into_side IN ('A','B')),
+    UNIQUE (tournament_id, bracket, round, slot_index)
+);
+"""
+
+
+_MATCHES_INDEX_SQL = """
+CREATE INDEX IF NOT EXISTS idx_matches_tournament_round ON matches(tournament_id, round);
+CREATE INDEX IF NOT EXISTS idx_matches_feeds_into ON matches(feeds_into_match_id);
+"""
+
+
 # Created by init_db rather than SCHEMA, because older databases may hold duplicate names
 # that have to be renamed first.
 _NAME_INDEX_SQL = """
@@ -130,19 +162,8 @@ CREATE TABLE IF NOT EXISTS team_members (
 );
 CREATE INDEX IF NOT EXISTS idx_team_members_team ON team_members(team_id);
 
-CREATE TABLE IF NOT EXISTS matches (
-    id                  INTEGER PRIMARY KEY AUTOINCREMENT,
-    tournament_id       INTEGER NOT NULL REFERENCES tournaments(id) ON DELETE CASCADE,
-    round               INTEGER NOT NULL,
-    slot_index          INTEGER NOT NULL,
-    team_a_id           INTEGER REFERENCES teams(id),
-    team_b_id           INTEGER REFERENCES teams(id),
-    feeds_into_match_id INTEGER REFERENCES matches(id),
-    feeds_into_side     TEXT CHECK (feeds_into_side IN ('A','B')),
-    UNIQUE (tournament_id, round, slot_index)
-);
-CREATE INDEX IF NOT EXISTS idx_matches_tournament_round ON matches(tournament_id, round);
-CREATE INDEX IF NOT EXISTS idx_matches_feeds_into ON matches(feeds_into_match_id);
+{_matches_table_sql("matches")}
+{_MATCHES_INDEX_SQL}
 
 CREATE TABLE IF NOT EXISTS match_results (
     match_id        INTEGER PRIMARY KEY REFERENCES matches(id) ON DELETE CASCADE,
@@ -385,7 +406,7 @@ def get_connection(path: Path | None = None) -> sqlite3.Connection:
 
 
 # Bump when an older database needs migrating, and add the migration to init_db().
-SCHEMA_VERSION = 9
+SCHEMA_VERSION = 11
 
 
 def init_db(conn: sqlite3.Connection) -> None:
@@ -395,7 +416,7 @@ def init_db(conn: sqlite3.Connection) -> None:
         conn.execute(_NAME_INDEX_SQL)
         conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
     else:
-        _rebuild_tournaments_table(conn)
+        _rebuild_constrained_tables(conn)
         _add_column_if_missing(conn, "live_posts", "shown", "TEXT")
         _add_column_if_missing(conn, "teams", "withdrawn", _WITHDRAWN_DEFINITION)
         _add_column_if_missing(conn, "teams", "withdrawn_by", "INTEGER")
@@ -435,34 +456,24 @@ def _add_column_if_missing(conn: sqlite3.Connection, table: str, column: str, de
         conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {definition}")
 
 
-def _rebuild_tournaments_table(conn: sqlite3.Connection) -> None:
-    """Older databases have a tournaments table whose CHECKs reject newer values. SQLite
-    can't alter them in place, so the table is rebuilt, following SQLite's documented
-    steps for changing a table that other tables reference. Columns the old table already
-    has are copied across; newer ones start empty."""
+def _rebuild_constrained_tables(conn: sqlite3.Connection) -> None:
+    """Older databases have tournaments and matches tables whose constraints reject newer
+    values. SQLite can't alter those in place, so the tables are rebuilt, following
+    SQLite's documented steps for changing a table that other tables reference."""
     if conn.execute("PRAGMA user_version").fetchone()[0] >= SCHEMA_VERSION:
         return
     conn.commit()
     conn.execute("PRAGMA foreign_keys = OFF")  # has no effect inside a transaction
     try:
         conn.execute("BEGIN")
-        conn.execute(_tournaments_table_sql("tournaments_new"))
-        old_columns = {row["name"] for row in conn.execute("PRAGMA table_info(tournaments)")}
-        columns = [
-            row["name"] for row in conn.execute("PRAGMA table_info(tournaments_new)") if row["name"] in old_columns
-        ]
         # Older databases call standard seeding 'auto'.
-        values = ["CASE seeding_mode WHEN 'auto' THEN 'standard' ELSE seeding_mode END" if column == "seeding_mode"
-                  else column for column in columns]
-        conn.execute(f"INSERT INTO tournaments_new ({', '.join(columns)}) SELECT {', '.join(values)} FROM tournaments")
-        # Keep the id counter, so ids of deleted tournaments aren't handed out again.
-        conn.execute("DELETE FROM sqlite_sequence WHERE name = 'tournaments_new'")
-        conn.execute("""INSERT INTO sqlite_sequence (name, seq)
-                        SELECT 'tournaments_new', seq FROM sqlite_sequence WHERE name = 'tournaments'""")
-        conn.execute("DROP TABLE tournaments")
-        conn.execute("ALTER TABLE tournaments_new RENAME TO tournaments")
+        _rebuild_table(conn, "tournaments", _tournaments_table_sql,
+                       {"seeding_mode": "CASE seeding_mode WHEN 'auto' THEN 'standard' ELSE seeding_mode END"})
         _rename_duplicate_names(conn)
         conn.execute(_NAME_INDEX_SQL)
+        _rebuild_table(conn, "matches", _matches_table_sql)
+        for statement in _MATCHES_INDEX_SQL.strip().splitlines():
+            conn.execute(statement)
         conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
         conn.execute("COMMIT")
     except BaseException:
@@ -470,6 +481,25 @@ def _rebuild_tournaments_table(conn: sqlite3.Connection) -> None:
         raise
     finally:
         conn.execute("PRAGMA foreign_keys = ON")
+
+
+def _rebuild_table(conn: sqlite3.Connection, table: str, table_sql: Callable[[str], str],
+                   converted: dict[str, str] | None = None) -> None:
+    """Rebuild `table` from its current definition. Columns the old table already has are
+    copied across, through the SQL expression in `converted` where one is given; newer
+    ones start at their defaults."""
+    converted = converted or {}
+    conn.execute(table_sql(f"{table}_new"))
+    old_columns = {row["name"] for row in conn.execute(f"PRAGMA table_info({table})")}
+    columns = [row["name"] for row in conn.execute(f"PRAGMA table_info({table}_new)") if row["name"] in old_columns]
+    values = [converted.get(column, column) for column in columns]
+    conn.execute(f"INSERT INTO {table}_new ({', '.join(columns)}) SELECT {', '.join(values)} FROM {table}")
+    # Keep the id counter, so ids of deleted rows aren't handed out again.
+    conn.execute(f"DELETE FROM sqlite_sequence WHERE name = '{table}_new'")
+    conn.execute(f"""INSERT INTO sqlite_sequence (name, seq)
+                     SELECT '{table}_new', seq FROM sqlite_sequence WHERE name = '{table}'""")
+    conn.execute(f"DROP TABLE {table}")
+    conn.execute(f"ALTER TABLE {table}_new RENAME TO {table}")
 
 
 def _rename_duplicate_names(conn: sqlite3.Connection) -> None:
@@ -616,13 +646,12 @@ def get_signup_tournament_names(conn: sqlite3.Connection, guild_id: int) -> list
 
 def set_tournament_status(conn: sqlite3.Connection, tournament_id: int, status: str) -> str:
     """Returns the status stored, which is completed instead of in_progress when
-    walkovers already decided the final."""
+    walkovers already decided every match the tournament needs."""
     with conn:
         conn.execute("UPDATE tournaments SET status = ? WHERE id = ?", (status, tournament_id))
         matches_by_id, _ = _load_matches(conn, tournament_id)
         if status == "in_progress" and matches_by_id:
-            _keep_completion_in_step(conn, tournament_id,
-                                     final_match(matches_by_id).id in get_outcomes(conn, tournament_id).decided)
+            _keep_completion_in_step(conn, tournament_id, is_complete(conn, tournament_id))
         return get_tournament(conn, tournament_id)["status"]
 
 
@@ -819,26 +848,24 @@ def update_team(conn: sqlite3.Connection, team_id: int, name: str | None, seed: 
 
 # -- matches ------------------------------------------------------------------
 
-def insert_match_spec(conn: sqlite3.Connection, tournament_id: int, spec: MatchSpec,
-                       team_a_id: int | None, team_b_id: int | None) -> int:
+def insert_match_spec(conn: sqlite3.Connection, tournament_id: int, spec: MatchSpec) -> int:
     cur = conn.execute(
-        """INSERT INTO matches (tournament_id, round, slot_index, team_a_id, team_b_id)
-           VALUES (?, ?, ?, ?, ?)""",
-        (tournament_id, spec.round, spec.slot_index, team_a_id, team_b_id),
+        """INSERT INTO matches (tournament_id, bracket, round, slot_index, team_a_id, team_b_id)
+           VALUES (?, ?, ?, ?, ?, ?)""",
+        (tournament_id, spec.bracket, spec.round, spec.slot_index, spec.team_a, spec.team_b),
     )
     return cur.lastrowid
 
 
-def link_feeders(conn: sqlite3.Connection, tournament_id: int, specs: list[MatchSpec],
-                  match_ids_by_round_slot: dict[tuple[int, int], int]) -> None:
+def link_feeders(conn: sqlite3.Connection, specs: list[MatchSpec], match_ids: dict[SpecKey, int]) -> None:
+    """Point each match at the ones its winner and loser go on to."""
     for spec in specs:
-        if spec.feeds_into_round is None:
-            continue
-        this_id = match_ids_by_round_slot[(spec.round, spec.slot_index)]
-        target_id = match_ids_by_round_slot[(spec.feeds_into_round, spec.feeds_into_slot_index)]
+        winner_target, loser_target = spec.winner_target, spec.loser_feeds_into
         conn.execute(
-            "UPDATE matches SET feeds_into_match_id = ?, feeds_into_side = ? WHERE id = ?",
-            (target_id, spec.feeds_into_side, this_id),
+            """UPDATE matches SET feeds_into_match_id = ?, feeds_into_side = ?,
+                   loser_feeds_into_match_id = ?, loser_feeds_into_side = ? WHERE id = ?""",
+            (match_ids[winner_target] if winner_target else None, spec.feeds_into_side,
+             match_ids[loser_target] if loser_target else None, spec.loser_feeds_into_side, match_ids[spec.key]),
         )
 
 
@@ -858,6 +885,9 @@ def _load_matches(conn: sqlite3.Connection, tournament_id: int) -> tuple[dict[in
             team_b_id=r["team_b_id"],
             feeds_into_match_id=r["feeds_into_match_id"],
             feeds_into_side=r["feeds_into_side"],
+            loser_feeds_into_match_id=r["loser_feeds_into_match_id"],
+            loser_feeds_into_side=r["loser_feeds_into_side"],
+            bracket=r["bracket"],
         )
         for r in rows
     }
@@ -872,20 +902,25 @@ def load_bracket(conn: sqlite3.Connection, tournament_id: int) -> tuple[dict[int
     return matches_by_id, feeders_by_target, get_teams(conn, tournament_id)
 
 
+def tournament_format(conn: sqlite3.Connection, tournament_id: int) -> formats.Format:
+    return formats.get(get_tournament(conn, tournament_id)["format"])
+
+
 def load_scores(conn: sqlite3.Connection, tournament_id: int) -> list[UserScore]:
     """Every predicting player's score so far, best first."""
     return compute_leaderboard(
         get_matches(conn, tournament_id), get_outcomes(conn, tournament_id).played,
-        get_all_predictions(conn, tournament_id),
+        get_all_predictions(conn, tournament_id), tournament_format(conn, tournament_id).points,
     )
 
 
 def load_final_results(conn: sqlite3.Connection, tournament_id: int) -> tuple[Podium, dict[int, sqlite3.Row], list[UserScore]]:
     """What a finished tournament's results post needs: (podium, teams_by_id, scores)."""
+    fmt = tournament_format(conn, tournament_id)
     matches_by_id, feeders_by_target, teams_by_id = load_bracket(conn, tournament_id)
     outcomes = get_outcomes(conn, tournament_id)
-    scores = compute_leaderboard(matches_by_id, outcomes.played, get_all_predictions(conn, tournament_id))
-    return podium(matches_by_id, feeders_by_target, outcomes), teams_by_id, scores
+    scores = compute_leaderboard(matches_by_id, outcomes.played, get_all_predictions(conn, tournament_id), fmt.points)
+    return fmt.podium(matches_by_id, feeders_by_target, outcomes), teams_by_id, scores
 
 
 def load_match_history(conn: sqlite3.Connection, guild_id: int) -> list[PlayedMatch]:
@@ -955,9 +990,11 @@ def get_outcomes(conn: sqlite3.Connection, tournament_id: int) -> Outcomes:
     return settle(matches_by_id, feeders, recorded, skips, withdrawn, forfeits)
 
 
-def final_decided(conn: sqlite3.Connection, tournament_id: int) -> bool:
-    """Whether the final has a winner, or was called off."""
-    return final_match(get_matches(conn, tournament_id)).id in get_outcomes(conn, tournament_id).decided
+def is_complete(conn: sqlite3.Connection, tournament_id: int) -> bool:
+    """Whether every match the tournament needs is decided, which in single elimination
+    means the final has a winner or was called off."""
+    return tournament_format(conn, tournament_id).is_complete(get_matches(conn, tournament_id),
+                                                               get_outcomes(conn, tournament_id))
 
 
 def get_results(conn: sqlite3.Connection, tournament_id: int) -> dict[int, int]:
@@ -1058,8 +1095,8 @@ def reinstate_entrant(conn: sqlite3.Connection, tournament_id: int, team_id: int
 def _settle_results(conn: sqlite3.Connection, tournament_id: int) -> list[int]:
     """After a result, skip or withdrawal changes, drop recorded results and skips it
     invalidated, and votes on matches that are now decided or whose matchup changed. Keep
-    the status in step: a decided final means completed, and an undecided one can't stay
-    completed."""
+    the status in step: a tournament is completed once every match it needs is decided,
+    and can't stay completed otherwise."""
     matches_by_id, feeders = _load_matches(conn, tournament_id)
     stale = get_outcomes(conn, tournament_id).stale
     for table in ("match_results", "skipped_matches"):
@@ -1080,16 +1117,17 @@ def _settle_results(conn: sqlite3.Connection, tournament_id: int) -> list[int]:
         if call["match_id"] in outcomes.decided or set(slots[call["match_id"]]) != {call["team_a_id"], call["team_b_id"]}:
             conn.execute("DELETE FROM match_calls WHERE match_id = ?", (call["match_id"],))
 
-    _keep_completion_in_step(conn, tournament_id, final_match(matches_by_id).id in outcomes.decided)
+    complete = tournament_format(conn, tournament_id).is_complete(matches_by_id, outcomes)
+    _keep_completion_in_step(conn, tournament_id, complete)
     return stale
 
 
-def _keep_completion_in_step(conn: sqlite3.Connection, tournament_id: int, final_decided: bool) -> None:
-    """Once play has started, a decided final means completed and an undecided one means
+def _keep_completion_in_step(conn: sqlite3.Connection, tournament_id: int, complete: bool) -> None:
+    """Once play has started, a complete tournament is completed and an incomplete one is
     in progress. Before that, a final settled early by walkovers waits for the lock."""
     status = get_tournament(conn, tournament_id)["status"]
     if status in ("in_progress", "completed"):
-        status = "completed" if final_decided else "in_progress"
+        status = "completed" if complete else "in_progress"
         conn.execute("UPDATE tournaments SET status = ? WHERE id = ?", (status, tournament_id))
 
 

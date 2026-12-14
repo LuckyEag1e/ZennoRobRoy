@@ -11,12 +11,12 @@ import re
 import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Optional
+from typing import Optional, TextIO
 
 import discord
 
 import db
-from bracket import bracket_order, final_match, is_bye, resolve_all_slots, resolve_slot
+from bracket import bracket_order, deciding_match, is_bye, resolve_all_slots, resolve_slot
 from labels import team_label
 from ratings import BASE_RATING, compute_ratings, entrant_rating
 from seeding import seeded_pairs
@@ -76,7 +76,7 @@ class Scenario:
     simultaneous: bool = False     # and the bot handles their interactions at the same instant
     co_organizer: bool = False     # a second organizer records results alongside the first
     tournaments: int = 1           # played one after another by the same people, so later ones are seeded by rating
-    format: str = "single_elim"    # or "lobbies" for a 5v5 event (sim/lobby_event.py)
+    format: str = "single_elim"    # "double_elim", or "lobbies" for a 5v5 event (sim/lobby_event.py)
     dropouts: bool = False         # as play starts, entrants drop out or are disqualified, and a game is called off
     self_reported: bool = False    # players report their own matches; organizers settle the rest
     coordinated: bool = False      # the bot calls matches into voice rooms, and players ready up
@@ -107,6 +107,10 @@ SCENARIOS = {
                  self_reported=True, coordinated=True),
         Scenario("dropouts", "As play starts, a player drops out, a guest is disqualified and a game is called off.",
                  ((DILIGENT, 4), (CASUAL, 4)), SLOPPY, guests=2, dropouts=True),
+        Scenario("double_elim", "Double elimination at once: losers drop into a second bracket, players report "
+                 "their own games, one drops out, a guest is disqualified and a game is called off.",
+                 ((DILIGENT, 3), (CASUAL, 4), (CHAOTIC, 2)), SLOPPY, guests=2, crowded=True, simultaneous=True,
+                 dropouts=True, self_reported=True, format="double_elim"),
         Scenario("lobbies", "A 5v5 event: 23 sign-ups, late ones on the waitlist, a dropout, missed check-ins, "
                  "tied and disputed reports, and one nobody answers.",
                  ((DILIGENT, 8), (CASUAL, 10), (CHAOTIC, 3)), SLOPPY, guests=2, format="lobbies"),
@@ -292,9 +296,11 @@ class TournamentRun:
         matches_by_id, feeders, teams_by_id, results = self._bracket()
         label_to_team = {team_label(teams_by_id, team)[:80]: team for team in teams_by_id}
         shown = (label_to_team[buttons[0]], label_to_team[buttons[1]])
-        match = next(m for m in matches_by_id.values()
-                     if set(resolve_slot(m, matches_by_id, results.get, feeders)) == set(shown))
-        if set(self._real_matchup(match.id, matches_by_id, feeders)) != set(shown):
+        # An organizer can change an earlier result while the menu is open, so the matchup
+        # it shows may no longer be in the bracket.
+        match = next((m for m in matches_by_id.values()
+                      if set(resolve_slot(m, matches_by_id, results.get, feeders)) == set(shown)), None)
+        if match is None or set(self._real_matchup(match.id, matches_by_id, feeders)) != set(shown):
             return
         winner = self._real_winner(match.id, matches_by_id, feeders)
         own = next(team for team in shown if self._is_players_team(player, team))
@@ -480,6 +486,7 @@ class TournamentRun:
 
     async def play(self) -> None:
         org, style = self.organizer.user, self.organizer.style
+        await self.sim.run(org, "help organizers")  # reading up before starting
         if self.rng.random() < style.wrong_order:
             await self.sim.run(org, "tournament open", name=self.name)  # before the tournament exists
         if self.scenario.entry == "csv":
@@ -504,12 +511,11 @@ class TournamentRun:
             await self.sim.run(org, "admin matchslots", tournament=self.name, match_slots=1)
             await self.let_time_pass()
             await self.sim.run(org, "admin matchslots", tournament=self.name, match_slots=MATCH_ROOMS)
-        await self._play_matches()
         # A last look over every result before concluding. Fixing an early one can drop the
         # final's result, and then there are games left to record.
-        await self._review_results(self.organizer)
         while self.status() == "in_progress":
-            await self._play_matches()
+            if not await self._play_matches():
+                return  # stuck: the problem says why, and nothing more can happen
             await self._review_results(self.organizer)
         await self._housekeeping()
         await self.sim.run(org, "tournament conclude", name=self.name)
@@ -535,7 +541,7 @@ class TournamentRun:
             self.sim.bot.channels[category.id] = category
             await self.sim.run(org, "admin matchrooms", category=category)
             coordination = {"match_slots": MATCH_ROOMS}
-        await self.sim.run(org, "registration open", name=self.name,
+        await self.sim.run(org, "registration open", name=self.name, format=self.scenario.format,
                            closes_in_hours=1.0 if style.uses_deadline else None, **seeding, **coordination)
         self._remember_tournament_id()
         if self.rng.random() < style.wrong_order:
@@ -647,7 +653,9 @@ class TournamentRun:
         if self.status() == "registration":
             await self.sim.run(org, "registration close", name=self.name)
 
-    async def _play_matches(self) -> None:
+    async def _play_matches(self) -> bool:
+        """Play until the tournament is no longer in progress. False if it got stuck, which
+        is reported as a problem."""
         organizers = [self.organizer] + ([self.co_organizer] if self.co_organizer else [])
         idle_rounds = 0
         while self.status() == "in_progress":
@@ -668,11 +676,42 @@ class TournamentRun:
             await self.let_time_pass()
             idle_rounds = 0 if self._decided_count() > decided_before else idle_rounds + 1
             if idle_rounds > 2 * ORGANIZER_PATIENCE and self.status() == "in_progress":
-                self.sim._problem("nothing has been decided for many rounds, so the tournament can't finish")
-                return
+                self.sim._problem("nothing has been decided for many rounds, so the tournament can't finish"
+                                  + self._stuck_details())
+                return False
             if not self.scenario.self_reported and not found_a_match and self.status() == "in_progress":
-                self.sim._problem("no organizer could record any result, so the tournament can't finish")
-                return
+                self.sim._problem("no organizer could record any result, so the tournament can't finish"
+                                  + self._stuck_details())
+                return False
+        return True
+
+    def _stuck_details(self) -> str:
+        """Where the bracket and what was really played part ways, for a stuck tournament's
+        problem report: decided matches whose winner isn't the real one, and undecided
+        matches whose matchup isn't the one really played."""
+        matches_by_id, feeders, teams_by_id, results = self._bracket()
+        conn = db.get_connection()
+        try:
+            outcomes = db.get_outcomes(conn, self.tournament_id)
+        finally:
+            conn.close()
+        name = lambda team: team_label(teams_by_id, team) if team is not None else "nobody"
+        lines = []
+        for match in sorted(matches_by_id.values(), key=bracket_order):
+            if is_bye(match):
+                continue
+            shown = resolve_slot(match, matches_by_id, results.get, feeders)
+            real = self._real_matchup(match.id, matches_by_id, feeders)
+            where = f"match {match.id} (round {match.played_round}, {name(shown[0])} vs {name(shown[1])})"
+            if match.id in outcomes.decided:
+                how = ("walkover" if match.id in outcomes.walkovers else "skipped" if match.id in outcomes.skipped
+                       else "empty" if match.id in outcomes.empty else "played")
+                if outcomes.winners.get(match.id) != self._real_winner(match.id, matches_by_id, feeders):
+                    lines.append(f"{where}: {how}, won by {name(outcomes.winners.get(match.id))}, but really "
+                                 f"won by {name(self._real_winner(match.id, matches_by_id, feeders))}")
+            elif set(shown) != set(real) and None not in shown:
+                lines.append(f"{where}: waiting, but really {name(real[0])} vs {name(real[1])}")
+        return "".join(f"\n    {line}" for line in lines)
 
     def _decided_count(self) -> int:
         conn = db.get_connection()
@@ -878,7 +917,7 @@ class TournamentRun:
         if by_seed != sorted(by_seed, reverse=True):
             self.sim._problem(f"seeds don't follow the entrants' ratings: {[round(rating) for rating in by_seed]}")
         first_round = [(m.team_a_id, m.team_b_id) for m in sorted(matches_by_id.values(), key=lambda m: m.slot_index)
-                       if m.round == 1]
+                       if m.bracket == "W" and m.round == 1]
         expected = seeded_pairs(sorted(seeds, key=seeds.get), slide=tournament["seeding_mode"] == "slide")
         if first_round != expected:
             self.sim._problem(f"round 1 isn't paired for {tournament['seeding_mode']} seeding")
@@ -1013,22 +1052,24 @@ class TournamentRun:
                     self.sim._problem(f"match {match_id}'s stored winner isn't the one who really won")
             played = db.get_outcomes(conn, self.tournament_id).played
             podium, _, scores = db.load_final_results(conn, self.tournament_id)
-            final = final_match(matches_by_id)
-            if podium.champion != self._real_winner(final.id, matches_by_id, feeders):
-                self.sim._problem("the stored champion isn't the one who won the final")
+            points = db.tournament_format(conn, self.tournament_id).points
+            real_winner = lambda match_id: self._real_winner(match_id, matches_by_id, feeders)
+            deciding = deciding_match(matches_by_id, resolve_all_slots(matches_by_id, real_winner, feeders))
+            if podium.champion != real_winner(deciding.id):
+                self.sim._problem("the stored champion isn't the one who won the deciding game")
             predictions = db.get_all_predictions(conn, self.tournament_id)
         finally:
             conn.close()
         for user_id, picks in predictions.items():
             for match in sorted(matches_by_id.values(), key=bracket_order):
-                if is_bye(match):
-                    continue
+                if is_bye(match) or None in resolve_slot(match, matches_by_id, picks.get, feeders):
+                    continue  # nothing to pick, like a grand final reset their picks don't call for
                 if match.id not in picks:
                     self.sim._problem(f"user {user_id}'s saved bracket has no pick for match {match.id}")
                 elif picks[match.id] not in resolve_slot(match, matches_by_id, picks.get, feeders):
                     self.sim._problem(f"user {user_id} picked a team that isn't in match {match.id} of their own bracket")
         expected = {
-            user_id: sum(2 ** (matches_by_id[m].played_round - 1) for m, team in picks.items() if played.get(m) == team)
+            user_id: sum(points(matches_by_id[m]) for m, team in picks.items() if played.get(m) == team)
             for user_id, picks in predictions.items()
         }
         actual = {score.user_id: score.points for score in scores}
@@ -1051,22 +1092,23 @@ def _menu(message) -> Optional[discord.ui.Select]:
     return next((item for item in message.view.children if isinstance(item, discord.ui.Select)), None)
 
 
-async def run_scenario(scenario: Scenario, seed: int) -> Simulation:
-    """Play one tournament from start to finish and return the simulation, with its issues and transcript."""
+async def run_scenario(scenario: Scenario, seed: int, live: Optional[TextIO] = None) -> Simulation:
+    """Play one tournament from start to finish and return the simulation, with its issues
+    and transcript. `live` is where to print the transcript as it happens, if anywhere."""
     rng = random.Random(seed)
     # Closing sign-ups draws the bracket with the random module, so it's seeded too, and put
     # back afterwards so nothing else sees the change.
     saved_random_state = random.getstate()
     random.seed(seed)
     try:
-        return await _play_scenario(scenario, rng)
+        return await _play_scenario(scenario, rng, live)
     finally:
         random.setstate(saved_random_state)
 
 
-async def _play_scenario(scenario: Scenario, rng: random.Random) -> Simulation:
+async def _play_scenario(scenario: Scenario, rng: random.Random, live: Optional[TextIO]) -> Simulation:
     with tempfile.TemporaryDirectory() as directory:
-        sim = await Simulation.create(Path(directory) / "sim.db")
+        sim = await Simulation.create(Path(directory) / "sim.db", live)
         try:
             await _play(sim, scenario, rng)
         finally:

@@ -18,7 +18,7 @@ import reports
 from bracket_changes import new_walkovers
 from common import BotView, WinnerCallback, WinnerPicker, send_public, turn_away_if_banned
 from embeds import mention
-from labels import team_label
+from labels import round_name, team_label
 
 log = logging.getLogger("winningticket")
 
@@ -146,7 +146,7 @@ async def open_report_menu(interaction: discord.Interaction, tournament_id: int,
         await interaction.response.send_message(found, ephemeral=True)
         return
     team_a, team_b = found.teams
-    prompt = (f"Round {found.match.played_round}: **{team_label(teams_by_id, team_a)}** vs "
+    prompt = (f"{round_name(found.match)}: **{team_label(teams_by_id, team_a)}** vs "
               f"**{team_label(teams_by_id, team_b)}**. Who won?")
     if found.vote is not None:
         prompt += (f" Your side reported that **{team_label(teams_by_id, found.vote['winner_team_id'])}** won. "
