@@ -58,12 +58,17 @@ out, e.g. `create Demo example_bracket.csv` in the local CLI below.
 ## Usage
 
 Admin:
-- `/registration open name:<name> [closes_in_hours:<hours>] [seeding:standard|slide|random]`:
+- `/registration open name:<name> [closes_in_hours:<hours>] [seeding:standard|slide|random] [format:single_elim|double_elim]`:
   take sign-ups instead of uploading a CSV. Members enter with `/register`. Sign-ups close
   after `closes_in_hours` (or with `/registration close name:<name>`), and then the entrants
   are drawn into a bracket, with byes for the top seeds filling it out to a power of two.
   `standard` (the default) seeds by rating with the top seeds playing the lowest first,
   `slide` has them play mid-ranked seeds first, and `random` draws without seeds.
+  `format` is single elimination by default. In `double_elim`, a player's first loss drops
+  them into a losers' bracket and a second knocks them out. The losers' bracket champion
+  meets the main bracket's in the grand final and has to beat them twice, so if they win
+  the first grand final, a reset decides it. Double elimination takes up to 20 entrants.
+  A CSV tournament is always single elimination.
 - `/registration add tournament:<name> [user:<member>] [name:<text>]`: sign up a member
   for them (by name only, unless they've agreed to link their data), or an entrant with no
   Discord account. `/registration remove` withdraws anyone. A member can't sign up under
@@ -158,7 +163,7 @@ database), so you can test full tournament flows without a bot token or server:
 python cli.py
 ```
 
-Commands mirror the slash commands: `create <name> <csv>`, `regopen <name> [--closes-in HOURS]`, `register <name>`,
+Commands mirror the slash commands: `create <name> <csv>`, `regopen <name> [--closes-in HOURS] [--format single_elim|double_elim]`, `register <name>`,
 `unregister <name>`, `entrants <name>`, `regadd <name> <entrant> [user_id] [--captain want|can|no]`, `regremove <name> <entrant>`,
 `regclose <name>`, `open <name>`, `predict <name>`,
 `lock <name>`, `conclude <name>`, `matchresult <name>`, `matchstats <name>`, `mypicks <name>`, `bracket <name>`,
