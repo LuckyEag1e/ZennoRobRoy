@@ -37,6 +37,9 @@ NAME_SLOT_WIDTH = 10
 # A winner named on a junction adds their name's width to every later round, so those
 # names are cut much shorter than the entrants listed down the left.
 JUNCTION_NAME_WIDTH = 5
+# Names in the byes, final and grand final lines above and below the tree. Longer ones
+# would push a 20-entrant double elimination past Discord's embed limit.
+SUMMARY_NAME_WIDTH = 32
 
 # Writing each winner where their line joins reads best, but it adds a name's width per
 # round. A bracket of up to 16 lines stays within about 44 characters wide and 1500 long
@@ -64,10 +67,18 @@ def _colorize(text: str, round_num: int, mark: str) -> str:
     return f"{_ESC}[{style}{_round_color(round_num)}m{text}{_RESET}"
 
 
+def _cut(text: str, width: int) -> str:
+    return text[: width - 1] + "…" if len(text) > width else text
+
+
 def _fit(text: str, width: int = NAME_SLOT_WIDTH) -> str:
-    if len(text) > width:
-        return text[: width - 1] + "…"
-    return text.ljust(width)
+    return _cut(text, width).ljust(width)
+
+
+def _summary_name(teams_by_id: dict, team_id: Optional[int]) -> str:
+    """A name for the lines around the tree, cut short enough that a full double
+    elimination still fits in one embed."""
+    return _cut(team_label(teams_by_id, team_id), SUMMARY_NAME_WIDTH)
 
 
 def real_result_marker(results_by_match: dict) -> LineMarker:
@@ -200,9 +211,9 @@ def _bye_summary(matches_by_id: dict, teams_by_id: dict, slots: dict, winner_of:
             team = effective_winner(match, winner_of)
             team_a, team_b = slots[match.id]
             if team is not None:
-                names.append(team_label(teams_by_id, team))
+                names.append(_summary_name(teams_by_id, team))
             elif team_a is not None and team_b is not None:
-                names.append(f"winner of {team_label(teams_by_id, team_a)} vs {team_label(teams_by_id, team_b)}")
+                names.append(f"winner of {_summary_name(teams_by_id, team_a)} vs {_summary_name(teams_by_id, team_b)}")
             else:
                 names.append("TBD")
         if names:
@@ -229,10 +240,10 @@ def render_tree(
     final_a, final_b = slots[deciding.id]
     champion = winner_of(deciding.id)
     if champion is not None:
-        final_line = f"Champion: {team_label(teams_by_id, champion)}"
+        final_line = f"Champion: {_summary_name(teams_by_id, champion)}"
     elif final_a is not None and final_b is not None:
         final_name = round_name(deciding) if deciding.bracket == "GF" else "Final"
-        final_line = f"{final_name}: {team_label(teams_by_id, final_a)} vs {team_label(teams_by_id, final_b)}"
+        final_line = f"{final_name}: {_summary_name(teams_by_id, final_a)} vs {_summary_name(teams_by_id, final_b)}"
     else:
         final_line = None
 
@@ -282,6 +293,6 @@ def _grand_final_lines(matches_by_id: dict, teams_by_id: dict, slots: dict, winn
         if team_a is None or team_b is None:
             continue
         winner = winner_of(match.id)
-        result = f": {team_label(teams_by_id, winner)} wins" if winner is not None else ""
-        lines.append(f"{round_name(match)}: {team_label(teams_by_id, team_a)} vs {team_label(teams_by_id, team_b)}{result}")
+        result = f": {_summary_name(teams_by_id, winner)} wins" if winner is not None else ""
+        lines.append(f"{round_name(match)}: {_summary_name(teams_by_id, team_a)} vs {_summary_name(teams_by_id, team_b)}{result}")
     return lines

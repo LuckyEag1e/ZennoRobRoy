@@ -9,6 +9,7 @@ import pytest
 
 import db
 import formats
+from common import load_bracket_embed
 from bracket import (
     BracketError,
     Match,
@@ -79,10 +80,10 @@ def _play(conn, tournament_id, rng, choose=None):
     return played
 
 
-def _drawn(conn, count, seeding="random"):
+def _drawn(conn, count, seeding="random", name=lambda i: f"P{i + 1}"):
     tournament_id = db.open_registration(conn, 1, "Double", 99, None, None, seeding, "double_elim")
     for i in range(count):
-        db.register_entrant(conn, tournament_id, f"P{i + 1}", None)
+        db.register_entrant(conn, tournament_id, name(i), None)
     close_registration(conn, tournament_id, random.Random(count))
     db.set_tournament_status(conn, tournament_id, "in_progress")
     return tournament_id
@@ -172,3 +173,17 @@ def test_a_double_elimination_too_big_for_one_post_is_refused_at_close(conn):
     with pytest.raises(BracketError, match="at most 20 entrants"):
         close_registration(conn, tournament_id, random.Random(0))
     assert db.get_tournament(conn, tournament_id)["status"] == "registration"
+
+
+def test_the_biggest_double_elimination_fits_in_one_post_even_with_long_names(conn):
+    tournament_id = _drawn(conn, DOUBLE.max_entrants, name=lambda i: f"Player {i + 1:02} " + "W" * 90)
+    longest = 0
+
+    def choose(match, teams):
+        nonlocal longest
+        embed = load_bracket_embed(conn, db.get_tournament(conn, tournament_id))
+        longest = max(longest, len(embed.description))
+        return teams[1]  # the lower side, so the losers' champion forces a reset
+
+    _play(conn, tournament_id, random.Random(0), choose)
+    assert longest <= 4096
