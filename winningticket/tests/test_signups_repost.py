@@ -5,10 +5,12 @@ import logging
 import os
 import sys
 from datetime import datetime, time, timezone
+from types import SimpleNamespace
 from zoneinfo import ZoneInfo
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
+import discord
 import pytest
 
 import common
@@ -51,7 +53,8 @@ def test_no_repost_time_without_env(monkeypatch):
     assert signups_repost_time() is None
 
 
-@pytest.mark.parametrize("at, zone", [("08:00", None), ("8am", "America/Los_Angeles"), ("08:00", "Pacific")])
+@pytest.mark.parametrize("at, zone", [("08:00", None), ("8am", "America/Los_Angeles"), ("08:00", "Pacific"),
+                                      ("08:00+05:00", "America/Los_Angeles")])
 def test_a_bad_repost_time_is_refused_out_loud(monkeypatch, caplog, at, zone):
     for name, value in (("SIGNUPS_REPOST_AT", at), ("SIGNUPS_REPOST_TIMEZONE", zone)):
         if value is None:
@@ -213,3 +216,58 @@ def test_a_bracket_tournaments_announcement_moves_too(world):
     assert sim.channel.messages[-1] is moved and moved.view is None
     assert "Sign-ups are open for **Cup**" in moved.content
     assert sum("**Cup**" in (m.content or "") for m in sim.channel.messages if not m.deleted) == 1
+
+
+def test_the_moved_announcement_notifies_nobody(world):
+    sim, organizer, player = world
+
+    async def play():
+        await _push_out_of_view(sim, player)
+        await _repost(sim)
+
+    asyncio.run(play())
+    mentions = _announcement(sim).allowed_mentions
+    assert mentions is not None and not mentions.everyone and not mentions.roles and not mentions.users
+
+
+def test_an_announcement_in_a_channel_the_bot_cant_read_stays_put(world, monkeypatch):
+    sim, organizer, player = world
+
+    async def unreadable(limit):
+        raise discord.Forbidden(SimpleNamespace(status=403, reason="Forbidden"), "Missing Access")
+        yield  # an async generator, like the real history
+
+    old = _announcement(sim)
+
+    async def play():
+        await _push_out_of_view(sim, player)
+        monkeypatch.setattr(sim.channel, "history", unreadable)
+        await _repost(sim)
+
+    asyncio.run(play())
+    assert _announcement(sim) is old and not old.deleted
+
+
+def test_a_tournament_deleted_while_moving_leaves_no_open_announcement(world, monkeypatch):
+    sim, organizer, player = world
+    tournament = _tournament()
+    old = _announcement(sim)
+    real_send = sim.channel.send
+
+    async def send_then_delete(*args, **kwargs):
+        message = await real_send(*args, **kwargs)
+        conn = db.get_connection()
+        try:
+            db.delete_tournament(conn, tournament["id"])
+        finally:
+            conn.close()
+        return message
+
+    async def play():
+        await _push_out_of_view(sim, player)
+        monkeypatch.setattr(sim.channel, "send", send_then_delete)
+        await _repost(sim)
+
+    asyncio.run(play())
+    assert not old.deleted
+    assert all(m.deleted for m in sim.channel.messages if m is not old and "Sign-ups are open" in (m.content or ""))

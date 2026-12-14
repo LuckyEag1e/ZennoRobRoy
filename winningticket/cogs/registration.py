@@ -28,6 +28,7 @@ from common import (
     registration_name_autocomplete,
     requires_manage_server,
     resolve_tournament,
+    send_public,
     signup_name_autocomplete,
     signups_message,
     tournament_name_autocomplete,
@@ -72,7 +73,10 @@ def signups_repost_time() -> DailyTime | None:
     if not at and not zone:
         return None
     try:
-        return DailyTime(time.fromisoformat(at), ZoneInfo(zone))
+        repost_at = time.fromisoformat(at)
+        if repost_at.tzinfo is not None:
+            raise ValueError("the time zone goes in SIGNUPS_REPOST_TIMEZONE")
+        return DailyTime(repost_at, ZoneInfo(zone))
     except (TypeError, ValueError, ZoneInfoNotFoundError):
         log.error("SIGNUPS_REPOST_AT and SIGNUPS_REPOST_TIMEZONE need to be set together, like 08:00 and "
                   "America/Los_Angeles. Sign-ups announcements won't be moved down until they are.")
@@ -366,11 +370,19 @@ class RegistrationCog(commands.Cog):
     async def _repost_if_out_of_view(self, conn: sqlite3.Connection, tournament: sqlite3.Row) -> None:
         channel = self.bot.get_channel(tournament["channel_id"]) if tournament["channel_id"] is not None else None
         old = tournament["announcement_message_id"]
-        if channel is None or await in_view(channel, old):
+        # A channel whose history the bot can't read counts as in view, or the announcement
+        # would be moved down every day even while it's the latest message.
+        if channel is None or await in_view(channel, old, if_unreadable=True):
             return
         content = with_custom_emojis(self.bot, signups_message(tournament, db.entrant_count(conn, tournament["id"])))
         view = event_view(tournament["id"], SIGNUP_BUTTONS) if tournament["format"] == "lobbies" else None
-        message = await channel.send(content, view=view)
+        message = await send_public(channel, content, ping=False, view=view)
+        if message is None:
+            return
+        if db.get_tournament(conn, tournament["id"]) is None:
+            # Deleted while the new message was being sent: the old one says it was cancelled.
+            await delete_message(self.bot, channel.id, message.id)
+            return
         db.set_announcement_message(conn, tournament["id"], message.id)
         if not await delete_message(self.bot, channel.id, old):
             db.keep_replaced_match_post(conn, channel.id, old)  # the match loop deletes it later

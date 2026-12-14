@@ -231,15 +231,16 @@ def signups_message(tournament: sqlite3.Row, entrants: int) -> str:
             f"**{entrants}** entered so far.")
 
 
-async def in_view(channel: discord.abc.Messageable, message_id: int) -> bool:
+async def in_view(channel: discord.abc.Messageable, message_id: int, if_unreadable: bool = False) -> bool:
     """Whether a message is still among its channel's latest few, where people see it
-    without scrolling up."""
+    without scrolling up. `if_unreadable` is the answer when the bot can't read the
+    channel's history."""
     try:
         async for message in channel.history(limit=POST_IN_VIEW):
             if message.id == message_id:
                 return True
     except discord.HTTPException:
-        pass  # e.g. no permission to read history; a fresh post is the safe answer
+        return if_unreadable
     return False
 
 
