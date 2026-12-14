@@ -1,9 +1,12 @@
 from __future__ import annotations
 
 import logging
+import os
 import sqlite3
-from datetime import datetime, timedelta, timezone
+from dataclasses import dataclass
+from datetime import datetime, time, timedelta, timezone
 from typing import Callable, Optional
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import discord
 from discord import app_commands
@@ -18,6 +21,7 @@ from common import (
     BotView,
     bot_plays_for_testing,
     edit_signups_message,
+    in_view,
     load_bracket_embed,
     playing_entrant_autocomplete,
     refuse_taken_name,
@@ -34,7 +38,7 @@ from labels import (CONSENT_NOTICE, FORMAT_NAMES, OPTED_OUT_NOTE, draw_descripti
                     name_held_message)
 from lobby_flow import split_label
 from lobby_posting import SIGNUP_BUTTONS, CaptainChoice, event_view, leave_event, refresh_signups, start_signup, sync_posts
-from posting import MATCH_SLOTS_HELP, match_slots_problem
+from posting import MATCH_SLOTS_HELP, delete_message, match_slots_problem
 from tournament_builder import (
     MAX_CLOSES_IN_HOURS,
     MIN_CLOSES_IN_HOURS,
@@ -46,6 +50,33 @@ from tournament_builder import (
 )
 
 log = logging.getLogger("winningticket")
+
+
+@dataclass(frozen=True)
+class DailyTime:
+    """A time of day in a time zone, for something the bot does once a day."""
+    at: time
+    zone: ZoneInfo
+
+    def due_day(self, now: datetime) -> str | None:
+        """Today's date in this time zone once the time has passed, or None before it."""
+        local = now.astimezone(self.zone)
+        return local.date().isoformat() if local.time() >= self.at else None
+
+
+def signups_repost_time() -> DailyTime | None:
+    """When the bot moves open sign-ups announcements down to the bottom of their channel
+    each day, from SIGNUPS_REPOST_AT and SIGNUPS_REPOST_TIMEZONE in .env. Without them,
+    announcements stay where they were posted."""
+    at, zone = os.environ.get("SIGNUPS_REPOST_AT"), os.environ.get("SIGNUPS_REPOST_TIMEZONE")
+    if not at and not zone:
+        return None
+    try:
+        return DailyTime(time.fromisoformat(at), ZoneInfo(zone))
+    except (TypeError, ValueError, ZoneInfoNotFoundError):
+        log.error("SIGNUPS_REPOST_AT and SIGNUPS_REPOST_TIMEZONE need to be set together, like 08:00 and "
+                  "America/Los_Angeles. Sign-ups announcements won't be moved down until they are.")
+        return None
 
 # Shown as-is in the option once picked, so the names stay short; the option's description
 # explains them.
@@ -246,6 +277,7 @@ class ConsentView(BotView):
 class RegistrationCog(commands.Cog):
     def __init__(self, bot: commands.Bot) -> None:
         self.bot = bot
+        self.repost_time = signups_repost_time()
 
     group = app_commands.Group(
         name="registration", description="Run a tournament that players sign up for", guild_only=True
@@ -253,9 +285,11 @@ class RegistrationCog(commands.Cog):
 
     async def cog_load(self) -> None:
         self.close_due_registrations.start()
+        self.repost_signups.start()
 
     async def cog_unload(self) -> None:
         self.close_due_registrations.cancel()
+        self.repost_signups.cancel()
 
     # Often enough that sign-ups close within seconds of the time players were shown.
     @tasks.loop(seconds=5)
@@ -307,7 +341,44 @@ class RegistrationCog(commands.Cog):
         tournament = db.get_tournament(conn, tournament_id)
         await edit_signups_message(self.bot, tournament, signups_message(tournament, db.entrant_count(conn, tournament_id)))
 
+    @tasks.loop(minutes=1)
+    async def repost_signups(self) -> None:
+        """Once a day, move each open sign-ups announcement that has scrolled out of view
+        down to the bottom of its channel, so people still find it."""
+        try:
+            day = self.repost_time.due_day(datetime.now(timezone.utc)) if self.repost_time is not None else None
+            if day is None:
+                return
+            conn = db.get_connection()
+            try:
+                for tournament in db.get_signups_to_repost(conn, day):
+                    # Marked first, so one that fails isn't retried every minute.
+                    db.mark_signups_reposted(conn, tournament["id"], day)
+                    try:
+                        await self._repost_if_out_of_view(conn, tournament)
+                    except Exception:
+                        log.exception("Couldn't move down the sign-ups message for tournament %s", tournament["id"])
+            finally:
+                conn.close()
+        except Exception:
+            log.exception("Couldn't check for sign-ups messages to move down")
+
+    async def _repost_if_out_of_view(self, conn: sqlite3.Connection, tournament: sqlite3.Row) -> None:
+        channel = self.bot.get_channel(tournament["channel_id"]) if tournament["channel_id"] is not None else None
+        old = tournament["announcement_message_id"]
+        if channel is None or await in_view(channel, old):
+            return
+        content = with_custom_emojis(self.bot, signups_message(tournament, db.entrant_count(conn, tournament["id"])))
+        view = event_view(tournament["id"], SIGNUP_BUTTONS) if tournament["format"] == "lobbies" else None
+        message = await channel.send(content, view=view)
+        db.set_announcement_message(conn, tournament["id"], message.id)
+        if not await delete_message(self.bot, channel.id, old):
+            db.keep_replaced_match_post(conn, channel.id, old)  # the match loop deletes it later
+        # Sign-ups may have changed, or closed, while the new message was being sent.
+        await refresh_signups(self.bot, conn, tournament["id"])
+
     @close_due_registrations.before_loop
+    @repost_signups.before_loop
     async def _wait_until_ready(self) -> None:
         await self.bot.wait_until_ready()
 

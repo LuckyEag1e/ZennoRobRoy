@@ -21,6 +21,9 @@ from lobby_flow import lobby_signups_message
 
 log = logging.getLogger("winningticket")
 
+# A post further up its channel than this many messages has scrolled out of view.
+POST_IN_VIEW = 5
+
 def bot_plays_for_testing() -> bool:
     """With BOT_PLAYS_FOR_TESTING=1 in .env, an organizer can sign the bot itself up with
     `/registration add`, and it readies up for its called matches, so one person can test
@@ -226,6 +229,18 @@ def signups_message(tournament: sqlite3.Row, entrants: int) -> str:
     kind = ", a double-elimination bracket: you're out after two losses" if tournament["format"] == "double_elim" else ""
     return (f"📝 Sign-ups are open for **{name}**{kind}! Run `/register tournament:{name}` to enter. {closing} "
             f"**{entrants}** entered so far.")
+
+
+async def in_view(channel: discord.abc.Messageable, message_id: int) -> bool:
+    """Whether a message is still among its channel's latest few, where people see it
+    without scrolling up."""
+    try:
+        async for message in channel.history(limit=POST_IN_VIEW):
+            if message.id == message_id:
+                return True
+    except discord.HTTPException:
+        pass  # e.g. no permission to read history; a fresh post is the safe answer
+    return False
 
 
 async def edit_signups_message(client: discord.Client, tournament: sqlite3.Row, content: str,

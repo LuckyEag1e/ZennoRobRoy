@@ -11,6 +11,7 @@ import discord
 import pytest
 
 import cogs.tournament as tournament_cog
+import common
 import db
 from sim.discord_fakes import FakeAttachment
 from sim.harness import Simulation
@@ -69,7 +70,7 @@ def test_a_replaced_post_is_deleted_and_forgotten(world):
     sim, organizer, player, old = world
 
     async def play():
-        for _ in range(tournament_cog.LIVE_POST_IN_VIEW):
+        for _ in range(common.POST_IN_VIEW):
             await sim.chat(player, "pushing it up")
         return (await sim.run(player, "tournament bracket", name="Cup")).sent
 
@@ -136,7 +137,7 @@ def test_a_post_retired_mid_refresh_stays_retired(world):
         old_name, new_name = ("Dash", "Dash II") if seed % 2 == 0 else ("Dash II", "Dash")
         await sim.run(organizer, "admin editteam", tournament="Cup", team=old_name, new_name=new_name)
         await sim.run(player, "tournament leaderboard", name="Cup")  # a second live post in the pass's list
-        for _ in range(tournament_cog.LIVE_POST_IN_VIEW):
+        for _ in range(common.POST_IN_VIEW):
             await sim.chat(player, "pushing it up")  # so the request posts a fresh one
         before = {m.id for m in sim.channel.messages}
         await sim.together([cog.refresh_live_posts.coro(cog),
@@ -158,7 +159,7 @@ def test_two_members_asking_at_once_leave_one_live_post(world):
     other = sim.add_user(3, "Other player")
 
     async def round_of(seed):
-        for _ in range(tournament_cog.LIVE_POST_IN_VIEW):
+        for _ in range(common.POST_IN_VIEW):
             await sim.chat(player, "pushing it up")
         await sim.together([sim.run(player, "tournament bracket", name="Cup"),
                             sim.run(other, "tournament bracket", name="Cup")], random.Random(seed))
@@ -191,7 +192,7 @@ def test_a_member_is_never_pointed_at_a_post_replaced_while_looking(world, monke
     monkeypatch.setattr(tournament_cog, "_jump_url", jump_url)
 
     async def round_of(seed):
-        for _ in range(tournament_cog.LIVE_POST_IN_VIEW):
+        for _ in range(common.POST_IN_VIEW):
             await sim.chat(player, "pushing it up")
         before = len(sim.channel.messages)
 
